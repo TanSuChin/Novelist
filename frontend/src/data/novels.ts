@@ -7,7 +7,7 @@ export interface Novel {
   progress: number;
   chapters: number;
   rating: string;
-  gradient: string;
+  coverColor: string;
   section: 'featured' | 'popular' | 'recent';
   sampleExcerpt: string;
 }
@@ -22,7 +22,7 @@ export const NOVELS: Novel[] = [
     progress: 68,
     chapters: 42,
     rating: '4.8',
-    gradient: 'from-rose-400 to-amber-300',
+    coverColor: '#1e3a8a',
     section: 'featured',
     sampleExcerpt: 'The harbor lights flickered across the water as Elena unfolded the weathered letter she had kept for a decade.',
   },
@@ -35,7 +35,7 @@ export const NOVELS: Novel[] = [
     progress: 35,
     chapters: 30,
     rating: '4.7',
-    gradient: 'from-indigo-500 to-purple-400',
+    coverColor: '#334155',
     section: 'featured',
     sampleExcerpt: 'Every clock in the reading room stopped at eleven, leaving only the silver glow of the courtyard moon.',
   },
@@ -48,7 +48,7 @@ export const NOVELS: Novel[] = [
     progress: 82,
     chapters: 56,
     rating: '4.9',
-    gradient: 'from-teal-500 to-emerald-300',
+    coverColor: '#0f766e',
     section: 'popular',
     sampleExcerpt: 'The monsoon rain drummed against the shophouse shutters while Grandmother sorted the brass keys.',
   },
@@ -61,7 +61,7 @@ export const NOVELS: Novel[] = [
     progress: 15,
     chapters: 24,
     rating: '4.6',
-    gradient: 'from-amber-400 to-orange-300',
+    coverColor: '#9a3412',
     section: 'popular',
     sampleExcerpt: 'Dear stranger, if you are reading this, the train to Ipoh has already left the platform.',
   },
@@ -74,7 +74,7 @@ export const NOVELS: Novel[] = [
     progress: 50,
     chapters: 36,
     rating: '4.5',
-    gradient: 'from-sky-400 to-blue-500',
+    coverColor: '#1d4ed8',
     section: 'popular',
     sampleExcerpt: 'Salt air and cedar shavings filled the boathouse as the tide rolled in.',
   },
@@ -87,7 +87,7 @@ export const NOVELS: Novel[] = [
     progress: 90,
     chapters: 28,
     rating: '4.8',
-    gradient: 'from-pink-400 to-rose-300',
+    coverColor: '#881337',
     section: 'recent',
     sampleExcerpt: 'Steam rose from the cardamom tea as the glasshouse doors swung open.',
   },
@@ -100,7 +100,7 @@ export const NOVELS: Novel[] = [
     progress: 10,
     chapters: 40,
     rating: '4.7',
-    gradient: 'from-emerald-500 to-lime-400',
+    coverColor: '#115e59',
     section: 'recent',
     sampleExcerpt: 'Ivy curled around the iron gate, hiding the brass plaque beneath decades of moss.',
   },
@@ -113,7 +113,7 @@ export const NOVELS: Novel[] = [
     progress: 44,
     chapters: 34,
     rating: '4.6',
-    gradient: 'from-slate-600 to-indigo-400',
+    coverColor: '#1e293b',
     section: 'recent',
     sampleExcerpt: 'The red ON AIR light hummed softly in the quiet studio.',
   },
@@ -126,7 +126,7 @@ export const NOVELS: Novel[] = [
     progress: 22,
     chapters: 48,
     rating: '4.8',
-    gradient: 'from-cyan-500 to-teal-400',
+    coverColor: '#0369a1',
     section: 'featured',
     sampleExcerpt: 'The compass needle steadied as the first light of dawn broke over the strait.',
   },
@@ -139,7 +139,7 @@ export const NOVELS: Novel[] = [
     progress: 60,
     chapters: 32,
     rating: '4.7',
-    gradient: 'from-purple-400 to-fuchsia-300',
+    coverColor: '#4338ca',
     section: 'recent',
     sampleExcerpt: 'A single handwritten measure in pencil waited on the piano stand.',
   },

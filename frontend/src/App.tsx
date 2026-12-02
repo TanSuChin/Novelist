@@ -1,10 +1,26 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { clearSession, getToken } from './api';
 import { AuthView } from './components/AuthView';
-import { DecoyApp } from './components/DecoyApp';
-import { ProtectedApp } from './components/ProtectedApp';
+
+const DecoyApp = lazy(() =>
+  import('./components/DecoyApp').then((m) => ({ default: m.DecoyApp }))
+);
+const ProtectedApp = lazy(() =>
+  import('./components/ProtectedApp').then((m) => ({ default: m.ProtectedApp }))
+);
 
 type AppView = 'auth' | 'decoy' | 'protected';
+
+function ViewLoadingFallback() {
+  return (
+    <div className="min-h-screen bg-[#f3f6fa] flex items-center justify-center p-6">
+      <div className="w-full max-w-sm rounded-2xl bg-white border border-[#dbe4f0] p-6 text-center space-y-2">
+        <div className="w-8 h-8 rounded-full border-2 border-[#dbe4f0] border-t-[#1d4ed8] animate-spin mx-auto" />
+        <p className="text-sm font-medium text-[#475569]">Opening workspace…</p>
+      </div>
+    </div>
+  );
+}
 
 export function App() {
   const savedUserRaw = localStorage.getItem('novelist_user');
@@ -28,15 +44,21 @@ export function App() {
   }
 
   if (view === 'protected') {
-    return <ProtectedApp user={user} onQuickExit={() => setView('decoy')} />;
+    return (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <ProtectedApp user={user} onQuickExit={() => setView('decoy')} />
+      </Suspense>
+    );
   }
 
   return (
-    <DecoyApp
-      user={user}
-      onUnlockProtected={() => setView('protected')}
-      onLogout={handleLogout}
-    />
+    <Suspense fallback={<ViewLoadingFallback />}>
+      <DecoyApp
+        user={user}
+        onUnlockProtected={() => setView('protected')}
+        onLogout={handleLogout}
+      />
+    </Suspense>
   );
 }
 
