@@ -168,11 +168,10 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
               role="tab"
               aria-selected={selectedCategory === cat}
               onClick={() => setSelectedCategory(cat)}
-              className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                selectedCategory === cat
-                  ? 'bg-[#1e3a8a] text-white'
-                  : 'bg-white border border-[#cbd5e1] text-[#334155] hover:bg-[#f3f6fa]'
-              }`}
+              className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === cat
+                ? 'bg-[#1e3a8a] text-white'
+                : 'bg-white border border-[#cbd5e1] text-[#334155] hover:bg-[#f3f6fa]'
+                }`}
             >
               {cat}
             </button>
@@ -218,8 +217,18 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                   className="group text-left bg-white rounded-xl border border-[#dbe4f0] overflow-hidden hover:border-[#1d4ed8] transition flex flex-col"
                 >
                   <div
-                    className="h-40 p-3.5 flex flex-col justify-between text-white w-full"
-                    style={{ backgroundColor: novel.coverColor }}
+                    className="h-52 p-3.5 flex flex-col justify-between text-white w-full"
+                    style={{
+                      backgroundImage: `url(${novel.coverImage})`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                    }}
+
+
+
+
+
+
                   >
                     <span className="self-end px-2 py-0.5 rounded-full bg-black/30 text-[11px] font-semibold flex items-center gap-1 tabular-nums">
                       <Star className="w-3 h-3 fill-current" /> {novel.rating}
@@ -249,157 +258,161 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
       </main>
 
       {/* Novel Reader Modal */}
-      {activeNovel && (
-        <div
-          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
-          onClick={() => setActiveNovel(null)}
-        >
+      {
+        activeNovel && (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="novel-modal-title"
-            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-lg w-full p-6 space-y-4 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
+            onClick={() => setActiveNovel(null)}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 id="novel-modal-title" className="text-xl font-bold text-[#0f172a]">
-                  {activeNovel.title}
-                </h2>
-                <p className="text-xs text-[#475569] mt-0.5 tabular-nums">
-                  by {activeNovel.author} • {activeNovel.chapters} Chapters
-                </p>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="novel-modal-title"
+              className="bg-white rounded-2xl border border-[#cbd5e1] max-w-lg w-full p-6 space-y-4 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 id="novel-modal-title" className="text-xl font-bold text-[#0f172a]">
+                    {activeNovel.title}
+                  </h2>
+                  <p className="text-xs text-[#475569] mt-0.5 tabular-nums">
+                    by {activeNovel.author} • {activeNovel.chapters} Chapters
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveNovel(null)}
+                  aria-label="Close novel reader"
+                  className="w-11 h-11 -mr-2 -mt-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveNovel(null)}
-                aria-label="Close novel reader"
-                className="w-11 h-11 -mr-2 -mt-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-sm text-[#334155] leading-relaxed">{activeNovel.description}</p>
-            <div className="p-4 rounded-xl bg-[#fafaf8] border border-[#dbe4f0] font-reader-serif text-[#0f172a] text-base leading-relaxed">
-              "{activeNovel.sampleExcerpt}"
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setActiveNovel(null)}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition"
-              >
-                Close Reader
-              </button>
+              <p className="text-sm text-[#334155] leading-relaxed">{activeNovel.description}</p>
+              <div className="p-4 rounded-xl bg-[#fafaf8] border border-[#dbe4f0] font-reader-serif text-[#0f172a] text-base leading-relaxed">
+                "{activeNovel.sampleExcerpt}"
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setActiveNovel(null)}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition"
+                >
+                  Close Reader
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )
+      }
 
       {/* Account Settings Modal (contains Secret Access Mechanism) */}
-      {showSettings && (
-        <div
-          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
-          onClick={() => setShowSettings(false)}
-        >
+      {
+        showSettings && (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="settings-modal-title"
-            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-md w-full p-6 space-y-5 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
+            onClick={() => setShowSettings(false)}
           >
-            <div className="flex items-center justify-between">
-              <h2 id="settings-modal-title" className="text-lg font-bold text-[#0f172a]">
-                Account Settings
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowSettings(false)}
-                aria-label="Close account settings"
-                className="w-11 h-11 -mr-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] text-sm">
-              <p className="font-semibold text-[#0f172a]">{user.name}</p>
-              <p className="text-xs text-[#475569]">@{user.username} • Standard Reader</p>
-            </div>
-
-            <form onSubmit={handlePasswordChangeSubmit} className="space-y-3 border-t border-[#e2e8f0] pt-4">
-              <h3 className="text-sm font-bold text-[#0f172a]">Change Reading Password</h3>
-              <div>
-                <label htmlFor="decoy-current-pwd" className="block text-xs font-medium text-[#334155] mb-1">
-                  Current Password
-                </label>
-                <input
-                  id="decoy-current-pwd"
-                  type="password"
-                  required
-                  value={currentPwd}
-                  onChange={(e) => setCurrentPwd(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="settings-modal-title"
+              className="bg-white rounded-2xl border border-[#cbd5e1] max-w-md w-full p-6 space-y-5 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h2 id="settings-modal-title" className="text-lg font-bold text-[#0f172a]">
+                  Account Settings
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  aria-label="Close account settings"
+                  className="w-11 h-11 -mr-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <div>
-                <label htmlFor="decoy-new-pwd" className="block text-xs font-medium text-[#334155] mb-1">
-                  New Password
-                </label>
-                <input
-                  id="decoy-new-pwd"
-                  type="password"
-                  value={newPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                />
-              </div>
-              <div>
-                <label htmlFor="decoy-confirm-pwd" className="block text-xs font-medium text-[#334155] mb-1">
-                  Confirm New Password
-                </label>
-                <input
-                  id="decoy-confirm-pwd"
-                  type="password"
-                  value={confirmNewPwd}
-                  onChange={(e) => setConfirmNewPwd(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                />
-              </div>
-              {pwdFeedback && (
-                <p role="status" className="text-xs text-[#334155] bg-[#f3f6fa] border border-[#dbe4f0] p-2.5 rounded-lg">
-                  {pwdFeedback}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={pwdSubmitting}
-                className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition disabled:opacity-60"
-              >
-                {pwdSubmitting ? 'Updating…' : 'Update Password'}
-              </button>
-            </form>
 
-            <div className="border-t border-[#e2e8f0] pt-3 flex justify-between items-center">
-              <button
-                type="button"
-                onClick={onLogout}
-                className="min-h-[40px] flex items-center gap-1.5 text-xs text-[#be123c] hover:underline font-semibold"
-              >
-                <LogOut className="w-3.5 h-3.5" /> Sign Out
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSettings(false)}
-                className="min-h-[40px] px-3 text-xs font-medium text-[#475569] hover:underline"
-              >
-                Close
-              </button>
+              <div className="p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] text-sm">
+                <p className="font-semibold text-[#0f172a]">{user.name}</p>
+                <p className="text-xs text-[#475569]">@{user.username} • Standard Reader</p>
+              </div>
+
+              <form onSubmit={handlePasswordChangeSubmit} className="space-y-3 border-t border-[#e2e8f0] pt-4">
+                <h3 className="text-sm font-bold text-[#0f172a]">Change Reading Password</h3>
+                <div>
+                  <label htmlFor="decoy-current-pwd" className="block text-xs font-medium text-[#334155] mb-1">
+                    Current Password
+                  </label>
+                  <input
+                    id="decoy-current-pwd"
+                    type="password"
+                    required
+                    value={currentPwd}
+                    onChange={(e) => setCurrentPwd(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="decoy-new-pwd" className="block text-xs font-medium text-[#334155] mb-1">
+                    New Password
+                  </label>
+                  <input
+                    id="decoy-new-pwd"
+                    type="password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="decoy-confirm-pwd" className="block text-xs font-medium text-[#334155] mb-1">
+                    Confirm New Password
+                  </label>
+                  <input
+                    id="decoy-confirm-pwd"
+                    type="password"
+                    value={confirmNewPwd}
+                    onChange={(e) => setConfirmNewPwd(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  />
+                </div>
+                {pwdFeedback && (
+                  <p role="status" className="text-xs text-[#334155] bg-[#f3f6fa] border border-[#dbe4f0] p-2.5 rounded-lg">
+                    {pwdFeedback}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={pwdSubmitting}
+                  className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition disabled:opacity-60"
+                >
+                  {pwdSubmitting ? 'Updating…' : 'Update Password'}
+                </button>
+              </form>
+
+              <div className="border-t border-[#e2e8f0] pt-3 flex justify-between items-center">
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="min-h-[40px] flex items-center gap-1.5 text-xs text-[#be123c] hover:underline font-semibold"
+                >
+                  <LogOut className="w-3.5 h-3.5" /> Sign Out
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="min-h-[40px] px-3 text-xs font-medium text-[#475569] hover:underline"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        )
+      }
+    </div >
   );
 };

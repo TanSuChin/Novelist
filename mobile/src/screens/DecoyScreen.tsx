@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   FlatList,
+  Image,
   Modal,
   ScrollView,
   StyleSheet,
@@ -115,12 +116,12 @@ export const DecoyScreen: React.FC<DecoyScreenProps> = ({ user, onUnlockProtecte
         columnWrapperStyle={{ gap: 12 }}
         renderItem={({ item }) => (
           <TouchableOpacity style={styles.novelCard} onPress={() => setActiveNovel(item)}>
-            <View style={[styles.cover, { backgroundColor: item.color }]}>
+            <View style={styles.cover}>
+              <Image source={item.coverImage} style={styles.coverImage} resizeMode="cover" />
               <View style={styles.ratingBadge}>
                 <Star size={10} color="#fff" fill="#fff" />
                 <Text style={styles.ratingText}>{item.rating}</Text>
               </View>
-              <Text style={styles.coverTitle}>{item.title}</Text>
             </View>
             <View style={styles.cardBody}>
               <Text style={styles.author} numberOfLines={1}>{item.author}</Text>
@@ -226,8 +227,9 @@ const styles = StyleSheet.create({
   catTextActive: { color: '#fff' },
   grid: { padding: 16, gap: 12 },
   novelCard: { flex: 1, backgroundColor: '#fff', borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#e7e5e4' },
-  cover: { height: 120, padding: 10, justifyContent: 'space-between' },
-  ratingBadge: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(0,0,0,0.28)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 },
+  cover: { height: 170, position: 'relative', backgroundColor: '#f5f5f4' },
+  coverImage: { width: '100%', height: '100%' },
+  ratingBadge: { position: 'absolute', top: 8, right: 8, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 },
   ratingText: { color: '#fff', fontSize: 10, fontWeight: '700' },
   coverTitle: { color: '#fff', fontWeight: '700', fontSize: 14 },
   cardBody: { padding: 10, gap: 4 },
