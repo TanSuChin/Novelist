@@ -13,6 +13,7 @@ import {
   Phone,
   Play,
   Plus,
+  RefreshCw,
   Settings,
   Shield,
   Trash2,
@@ -40,8 +41,38 @@ interface ProtectedAppProps {
   onQuickExit: () => void;
 }
 
+const DAILY_SUPPORTIVE_MESSAGES = [
+  'You are not alone. There are people who care about you.',
+  'You deserve to feel safe, respected, and loved.',
+  'Your feelings are valid. Never let anyone make you believe otherwise.',
+  'Abuse is never your fault.',
+  'You are stronger than you think, even on difficult days.',
+  'You deserve relationships built on kindness and respect.',
+  'Taking small steps towards safety is still progress.',
+  'You have the right to speak up and be heard.',
+  'Your past does not define your future.',
+  'It is okay to ask for help. You do not have to face everything alone.',
+  'You deserve peace, not fear.',
+  'Being treated with respect is not too much to ask.',
+];
+
 export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit }) => {
   const [tab, setTab] = useState<Tab>('dashboard');
+  const [dailyMessage, setDailyMessage] = useState<string>(() => {
+    const lastIdx = Number(localStorage.getItem('novelist_last_daily_msg_idx') ?? -1);
+    const candidates = DAILY_SUPPORTIVE_MESSAGES.map((_, i) => i).filter((i) => i !== lastIdx);
+    const nextIdx = candidates[Math.floor(Math.random() * candidates.length)] ?? 0;
+    localStorage.setItem('novelist_last_daily_msg_idx', String(nextIdx));
+    return DAILY_SUPPORTIVE_MESSAGES[nextIdx];
+  });
+
+  const refreshDailyMessage = () => {
+    const lastIdx = Number(localStorage.getItem('novelist_last_daily_msg_idx') ?? -1);
+    const candidates = DAILY_SUPPORTIVE_MESSAGES.map((_, i) => i).filter((i) => i !== lastIdx);
+    const nextIdx = candidates[Math.floor(Math.random() * candidates.length)] ?? 0;
+    localStorage.setItem('novelist_last_daily_msg_idx', String(nextIdx));
+    setDailyMessage(DAILY_SUPPORTIVE_MESSAGES[nextIdx]);
+  };
   const [summary, setSummary] = useState<any>(null);
   const [incidents, setIncidents] = useState<any[]>([]);
   const [recordings, setRecordings] = useState<any[]>([]);
@@ -233,7 +264,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
         {/* 1. DASHBOARD */}
         {tab === 'dashboard' && summary && (
           <div className="space-y-6">
-            <div className="bg-gradient-to-r from-purple-700 to-fuchsia-600 text-white rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <div className="bg-purple-700 text-white rounded-2xl p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
               <div>
                 <h1 className="text-2xl font-bold">Welcome back, {user.name}</h1>
                 <p className="text-sm text-purple-100 mt-1">
@@ -245,6 +276,25 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                 className="px-4 py-2 rounded-xl bg-white text-purple-800 text-sm font-semibold hover:bg-purple-50 transition shrink-0"
               >
                 Open Safety Monitor
+              </button>
+            </div>
+
+            {/* Supportive Daily Message */}
+            <div className="bg-[#fdf2f8] border border-pink-200 rounded-2xl p-5 flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-pink-800 text-xs font-semibold">
+                  <Heart className="w-4 h-4 text-pink-600 fill-pink-200" />
+                  <span>A Gentle Reminder</span>
+                </div>
+                <p className="text-sm md:text-base font-medium text-purple-950">"{dailyMessage}"</p>
+              </div>
+              <button
+                onClick={refreshDailyMessage}
+                className="p-2 rounded-xl text-purple-700 hover:bg-pink-100/60 transition shrink-0"
+                title="Show another message"
+                aria-label="Refresh supportive message"
+              >
+                <RefreshCw className="w-4 h-4" />
               </button>
             </div>
 

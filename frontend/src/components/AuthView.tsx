@@ -117,8 +117,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#faf8f5] via-amber-50/40 to-rose-50/40 flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white rounded-2xl shadow-xl border border-stone-200/80 p-6 md:p-8">
+    <div className="min-h-screen bg-[#faf8f5] flex items-center justify-center p-4">
+      <div className="max-w-md w-full bg-white rounded-2xl border border-stone-200 p-6 md:p-8">
         <div className="flex items-center justify-center gap-2.5 mb-2">
           <div className="w-10 h-10 rounded-xl bg-amber-600 text-white flex items-center justify-center shadow-sm">
             <BookOpen className="w-5 h-5" />

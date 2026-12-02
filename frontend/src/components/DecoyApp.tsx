@@ -149,7 +149,7 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
         </div>
 
         {/* Featured Banner */}
-        <section className="rounded-2xl bg-gradient-to-r from-amber-700 via-amber-600 to-rose-500 text-white p-6 md:p-8 shadow-md flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <section className="rounded-2xl bg-amber-700 text-white p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="space-y-2 max-w-xl">
             <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/20 text-xs font-medium">
               Featured Pick
@@ -180,9 +180,9 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
               <div
                 key={novel.id}
                 onClick={() => setActiveNovel(novel)}
-                className="group cursor-pointer bg-white rounded-xl border border-stone-200/80 overflow-hidden shadow-sm hover:shadow-md transition flex flex-col"
+                className="group cursor-pointer bg-white rounded-xl border border-stone-200 overflow-hidden hover:border-amber-400 transition flex flex-col"
               >
-                <div className={`h-40 bg-gradient-to-br ${novel.gradient} p-3 flex flex-col justify-between text-white`}>
+                <div className="h-40 bg-amber-800 p-3 flex flex-col justify-between text-white">
                   <span className="self-end px-2 py-0.5 rounded-full bg-black/25 text-[10px] font-medium flex items-center gap-1">
                     <Star className="w-3 h-3 fill-current" /> {novel.rating}
                   </span>
