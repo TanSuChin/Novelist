@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { BookOpen, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { apiFetch, setToken } from '../api';
 
 interface AuthViewProps {
@@ -16,6 +16,9 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   const [secretPassword, setSecretPassword] = useState('');
   const [trustedName, setTrustedName] = useState('');
   const [trustedPhone, setTrustedPhone] = useState('');
+  const isDemoMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('demo') === '1';
   const [showSecret, setShowSecret] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -51,7 +54,11 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
       return;
     }
     if (secretPassword.length < 4) {
-      setError('Secret access password must be at least 4 characters.');
+      setError('Reading passcode must be at least 4 characters.');
+      return;
+    }
+    if (secretPassword === password) {
+      setError('Reading passcode must be different from your login password.');
       return;
     }
     setLoading(true);
@@ -128,16 +135,16 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-[#0f172a]">Novelist</h1>
         </div>
-        <p className="text-center text-sm text-[#475569] mb-6">
+        <p className="text-center text-sm text-[#475569] mb-6 text-pretty">
           Your personal library of stories, chapters, and quiet escapes.
         </p>
 
-        <div className="grid grid-cols-2 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] p-1 mb-6">
+        <div className="grid grid-cols-2 rounded-xl bg-[#f3f6fa] p-1 mb-6">
           <button
             type="button"
             onClick={() => { setMode('login'); setError(''); }}
             className={`min-h-[40px] py-2 text-sm font-semibold rounded-lg transition ${
-              mode === 'login' ? 'bg-white text-[#0f172a] shadow-xs border border-[#dbe4f0]' : 'text-[#475569]'
+              mode === 'login' ? 'bg-white text-[#0f172a] shadow-xs' : 'text-[#475569]'
             }`}
           >
             Sign In
@@ -146,7 +153,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             type="button"
             onClick={() => { setMode('register'); setError(''); }}
             className={`min-h-[40px] py-2 text-sm font-semibold rounded-lg transition ${
-              mode === 'register' ? 'bg-white text-[#0f172a] shadow-xs border border-[#dbe4f0]' : 'text-[#475569]'
+              mode === 'register' ? 'bg-white text-[#0f172a] shadow-xs' : 'text-[#475569]'
             }`}
           >
             Create Account
@@ -196,13 +203,21 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             >
               {loading ? 'Signing in…' : 'Sign In'}
             </button>
-            <button
-              type="button"
-              onClick={() => { setUsername('demo_reader'); setPassword('ReaderPassword123!'); }}
-              className="w-full min-h-[44px] py-2.5 rounded-xl border border-[#cbd5e1] hover:bg-[#f3f6fa] text-[#334155] text-xs font-semibold transition"
-            >
-              Fill Demo Reader Credentials (Secret: safeplace)
-            </button>
+            {isDemoMode && (
+              <div className="pt-2 p-3 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] text-left space-y-2">
+                <p className="text-[11px] text-[#475569] leading-relaxed">
+                  Evaluator demo mode (<code className="font-mono">?demo=1</code>). Protected unlock phrase inside Account Settings:{' '}
+                  <code className="font-mono text-[#1e3a8a]">safeplace</code>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => { setUsername('demo_reader'); setPassword('ReaderPassword123!'); }}
+                  className="w-full min-h-[40px] py-2 rounded-lg bg-white border border-[#cbd5e1] hover:bg-[#eff6ff] text-[#1e3a8a] text-xs font-semibold transition"
+                >
+                  Fill Demo Reader Credentials
+                </button>
+              </div>
+            )}
           </form>
         ) : (
           <form onSubmit={handleRegister} className="space-y-3.5">
@@ -219,7 +234,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="reg-email" className="block text-xs font-semibold text-[#334155] mb-1">
                   Email
@@ -247,7 +262,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="reg-password" className="block text-xs font-semibold text-[#334155] mb-1">
                   Password
@@ -276,8 +291,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               </div>
             </div>
             <div className="pt-2 border-t border-[#e2e8f0]">
-              <label htmlFor="reg-secret" className="flex items-center gap-1.5 text-xs font-semibold text-[#1e3a8a] mb-1.5">
-                <Lock className="w-3.5 h-3.5" /> Secret Access Password (for private space)
+              <label htmlFor="reg-secret" className="block text-xs font-semibold text-[#334155] mb-1.5">
+                Reading Passcode (separate from login password)
               </label>
               <div className="relative">
                 <input
@@ -286,23 +301,23 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                   required
                   value={secretPassword}
                   onChange={(e) => setSecretPassword(e.target.value)}
-                  placeholder="Choose a private access phrase"
-                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#bfdbfe] bg-[#eff6ff] text-sm pr-11"
+                  placeholder="Choose a 4+ character passcode"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm pr-11"
                 />
                 <button
                   type="button"
                   onClick={() => setShowSecret(!showSecret)}
-                  aria-label={showSecret ? 'Hide secret access password' : 'Show secret access password'}
+                  aria-label={showSecret ? 'Hide reading passcode' : 'Show reading passcode'}
                   className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-[#475569] hover:text-[#0f172a]"
                 >
                   {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="reg-trusted-name" className="block text-xs font-semibold text-[#334155] mb-1">
-                  Trusted Contact (Optional)
+                  Backup Contact (Optional)
                 </label>
                 <input
                   id="reg-trusted-name"
@@ -319,7 +334,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 </label>
                 <input
                   id="reg-trusted-phone"
-                  type="text"
+                  type="tel"
                   value={trustedPhone}
                   onChange={(e) => setTrustedPhone(e.target.value)}
                   placeholder="+6012..."

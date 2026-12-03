@@ -36,6 +36,12 @@
     caret-color: var(--nv-cobalt);
   }
 
+  input::placeholder,
+  textarea::placeholder {
+    color: #64748b;
+    opacity: 1;
+  }
+
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,

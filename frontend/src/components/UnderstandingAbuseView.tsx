@@ -29,7 +29,7 @@ export const UnderstandingAbuseView: React.FC = () => {
           </p>
         </div>
 
-        <div className="h-64 w-full">
+        <div className="h-64 w-full" aria-hidden="true">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={MALAYSIA_DOMESTIC_VIOLENCE_TREND}>
               <CartesianGrid strokeDasharray="3 3" stroke="#dbe4f0" />
@@ -39,6 +39,15 @@ export const UnderstandingAbuseView: React.FC = () => {
               <Bar dataKey="cases" fill="#1d4ed8" radius={[6, 6, 0, 0]} name="Reported Cases" isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#e2e8f0]">
+          {MALAYSIA_DOMESTIC_VIOLENCE_TREND.map((row) => (
+            <div key={row.year} className="p-2.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0]">
+              <p className="text-[11px] font-medium text-[#475569]">{row.year}</p>
+              <p className="text-base font-bold text-[#1e3a8a] tabular-nums">{row.cases.toLocaleString()}</p>
+            </div>
+          ))}
         </div>
       </section>
 

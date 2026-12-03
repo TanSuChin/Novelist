@@ -1,41 +1,46 @@
 ---
 name: Novelist
-description: Dual-surface design system pairing an authentic warm-cream novel reader decoy with a calming lavender-and-purple protected support dashboard.
+description: Post-Office Aerogramme dual-surface design system pairing a crisp paper-white literary novel reader decoy with a calm sky-slate and cobalt-navy protected support workspace.
 colors:
-  decoy-bg: "#faf8f5"
-  decoy-primary: "#d97706"
-  decoy-primary-hover: "#b45309"
-  decoy-text: "#1c1917"
-  decoy-muted: "#78716c"
-  protected-bg: "#f8f5fc"
-  protected-primary: "#9333ea"
-  protected-primary-deep: "#7e22ce"
-  protected-surface: "#ffffff"
-  protected-border: "#f3e8ff"
-  protected-text: "#26232b"
-  protected-rose: "#e11d48"
-  protected-emerald: "#059669"
+  protected-bg: "#f3f6fa"
+  decoy-bg: "#fafaf8"
+  surface-paper: "#ffffff"
+  ink-primary: "#0f172a"
+  ink-muted: "#475569"
+  cobalt-primary: "#1d4ed8"
+  cobalt-deep: "#1e3a8a"
+  cobalt-tint: "#eff6ff"
+  border-slate: "#dbe4f0"
+  helpline-teal: "#0f766e"
+  helpline-tint: "#f0fdfa"
+  alert-rose: "#be123c"
+  alert-tint: "#fff1f2"
 typography:
   display:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
+    fontFamily: "Public Sans, system-ui, -apple-system, sans-serif"
     fontSize: "1.875rem"
     fontWeight: 700
     lineHeight: 1.2
   headline:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
+    fontFamily: "Public Sans, system-ui, -apple-system, sans-serif"
     fontSize: "1.25rem"
     fontWeight: 700
     lineHeight: 1.3
   body:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
+    fontFamily: "Public Sans, system-ui, -apple-system, sans-serif"
     fontSize: "0.875rem"
     fontWeight: 400
     lineHeight: 1.6
   label:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
+    fontFamily: "Public Sans, system-ui, -apple-system, sans-serif"
     fontSize: "0.75rem"
-    fontWeight: 500
+    fontWeight: 600
     lineHeight: 1.4
+  literary:
+    fontFamily: "Source Serif 4, Georgia, serif"
+    fontSize: "1rem"
+    fontWeight: 400
+    lineHeight: 1.6
 rounded:
   md: "12px"
   lg: "16px"
@@ -45,62 +50,74 @@ spacing:
   md: "16px"
   lg: "24px"
 components:
-  button-decoy-primary:
-    backgroundColor: "{colors.decoy-primary}"
+  button-primary:
+    backgroundColor: "{colors.cobalt-primary}"
     textColor: "#ffffff"
     rounded: "{rounded.md}"
     padding: "10px 16px"
-  button-protected-primary:
-    backgroundColor: "{colors.protected-primary}"
+  button-helpline:
+    backgroundColor: "{colors.helpline-teal}"
     textColor: "#ffffff"
-    rounded: "{rounded.md}"
-    padding: "10px 16px"
-  card-protected:
-    backgroundColor: "{colors.protected-surface}"
-    textColor: "{colors.protected-text}"
+    rounded: "{rounded.full}"
+    padding: "8px 16px"
+  button-quick-exit:
+    backgroundColor: "{colors.alert-tint}"
+    textColor: "{colors.alert-rose}"
+    rounded: "{rounded.full}"
+    padding: "8px 16px"
+  card-paper:
+    backgroundColor: "{colors.surface-paper}"
+    textColor: "{colors.ink-primary}"
     rounded: "{rounded.lg}"
     padding: "20px"
 ---
 
+# Design System: Novelist
+
 ## Overview
 
-Novelist uses a **dual-surface visual system**:
-1. **Decoy Reader Surface:** Warm cream (`#faf8f5`), literary amber (`#d97706`), and stone neutrals designed to look and behave like a conventional modern novel-reading platform.
-2. **Protected Safe Space:** Soft lavender (`#f8f5fc`), muted purple (`#9333ea`), warm white cards, and gentle rose/emerald accents designed to feel calm, supportive, and non-alarming.
+**Creative North Star: "Post-Office Aerogramme"**
+
+Novelist uses a **dual-surface visual system** built for one-handed mobile discretion in shared or tense environments:
+1. **Decoy Reader Surface:** Crisp paper-white (`#fafaf8`), ink-navy (`#1e3a8a`), matte cloth-bound book covers, and `Source Serif 4` literary titles and excerpts—indistinguishable from a conventional modern novel-reading platform, with zero safety iconography.
+2. **Protected Safe Space:** Pale sky-slate (`#f3f6fa`), folded-paper white cards (`#ffffff`) with hairline slate-blue borders (`#dbe4f0`), cobalt-navy (`#1d4ed8`) for private actions, eucalyptus-teal (`#0f766e`) for verified Malaysian helplines, and coral-rose (`#be123c`) reserved strictly for Quick Exit, Siren Mode, and physical-abuse indicators.
 
 ## Colors
 
-- **Decoy Primary:** `{colors.decoy-primary}` (`#d97706`) on `{colors.decoy-bg}` (`#faf8f5`) with `{colors.decoy-text}` (`#1c1917`).
-- **Protected Primary:** `{colors.protected-primary}` (`#9333ea`) and `{colors.protected-primary-deep}` (`#7e22ce`) on `{colors.protected-bg}` (`#f8f5fc`), paired with `{colors.protected-border}` (`#f3e8ff`) borders.
-- **Semantic Accents:** `{colors.protected-rose}` (`#e11d48`) reserved strictly for explicit emergency/siren states and physical-indicator badges; `{colors.protected-emerald}` (`#059669`) for safe/trusted contact counts.
+- **Protected Ground & Paper:** `{colors.protected-bg}` (`#f3f6fa`) with `{colors.surface-paper}` (`#ffffff`) cards and `{colors.border-slate}` (`#dbe4f0`) full hairline borders.
+- **Decoy Ground:** `{colors.decoy-bg}` (`#fafaf8`) paired with `{colors.cobalt-deep}` (`#1e3a8a`) and muted cloth-bound cover swatches.
+- **Primary Action:** `{colors.cobalt-primary}` (`#1d4ed8`) hovering to `{colors.cobalt-deep}` (`#1e3a8a`), with `{colors.cobalt-tint}` (`#eff6ff`) secondary fills.
+- **Verified Support:** `{colors.helpline-teal}` (`#0f766e`) on `{colors.helpline-tint}` (`#f0fdfa`) for Malaysian helplines (`Talian Kasih 15999`, WAO, Befrienders, MOH HEAL).
+- **Emergency & Physical Indicators:** `{colors.alert-rose}` (`#be123c`) on `{colors.alert-tint}` (`#fff1f2`) reserved strictly for Quick Exit, explicit Siren Mode, and physical-abuse badges.
 
 ## Typography
 
-- **UI & Reading:** `Inter, system-ui, -apple-system, sans-serif` across both surfaces, with `font-serif` used inside the decoy novel excerpt reader modal.
-- **Hierarchy:** Bold `1.25rem–1.875rem` headings, `0.875rem` body copy with `1.6` line-height for comfortable reading, and `0.75rem` labels for metadata and badges.
+- **UI Workhorse:** `Public Sans, system-ui, -apple-system, sans-serif` across navigation, forms, and timeline metadata, with `tabular-nums` on timestamps, counts, and statistics.
+- **Literary Voice:** `Source Serif 4, Georgia, serif` for decoy novel titles, reader excerpts, and the protected daily supportive reminder.
+- **Accessibility:** Input placeholders use `#64748b` at full opacity (`4.76:1` on `#ffffff`, passing WCAG AA).
 
 ## Layout
 
-- **Mobile-first responsive:** Single-column stacked cards on mobile, expanding to multi-column grids (`grid-cols-2` to `md:grid-cols-5` for novel covers; `md:grid-cols-4` for dashboard metrics).
-- **Protected Navigation:** Horizontal scrollable tab bar on mobile, transitioning to a `w-64` left sidebar on `md:` and larger viewports.
+- **Mobile-first one-handed ergonomics:** Sticky topbar with brand and Quick Exit, single-column stacked paper cards, and a sticky bottom thumb bar (`Home`, `Records`, `Support`, `Safety`, and thumb-zone `Exit`).
+- **Desktop rail (`md:` and up):** Persistent `w-64` left rail with Quick Exit (`Shift+Esc` shortcut) and 4 primary sections, paired with a centered `max-w-4xl` workspace.
 
 ## Elevation & Depth
 
-- Subtle `shadow-sm` on cards with `1px` borders (`border-stone-200/80` on Decoy, `border-purple-100` on Protected) rather than heavy drop shadows. Modals use `shadow-xl` over a `bg-black/50` backdrop.
+- Flat folded-paper layering: crisp `1px` full borders (`#dbe4f0` / `#cbd5e1`) over tinted grounds rather than heavy drop shadows. Modals use `shadow-xl` over a semi-transparent ink backdrop.
 
 ## Shapes
 
-- Consistent rounded geometry: `16px` (`rounded-2xl`) for cards and modals, `12px` (`rounded-xl`) for buttons and inputs, and `9999px` (`rounded-full`) for category pills and status badges.
+- Consistent rounded geometry: `16px` (`rounded-2xl`) for primary cards and modals, `12px` (`rounded-xl`) for buttons and inputs, and `9999px` (`rounded-full`) for Quick Exit, `15999` call pills, and category chips.
 
 ## Components
 
-- **Novel Cover Cards:** Gradient cover art (`h-40`), rating pill, author/category metadata, and a `h-1.5` reading progress bar.
-- **Protected Metric & Incident Cards:** White `rounded-2xl` containers with `border-purple-100`, clear timestamp/confidence metadata, and inline action buttons.
-- **Quick Exit:** Compact `bg-rose-50 text-rose-700` button in the sidebar header that immediately returns to the Decoy Reader.
+- **Private Dispatch Card:** Leads Protected Home with calm heading and two distinct primary actions (`Log Incident` for written journaling; `Voice Note` for Silent/Siren audio capture).
+- **2-Step Safety Confirmations:** Inline `Confirm` / `Cancel` controls on destructive deletions, Siren Mode activation, demo official report submission, and simulated trusted-contact alerts.
+- **Progressive-Disclosure Simulator:** Prototype scenarios (`A/B/C`) and threshold controls stay collapsed inside a `<details>` drawer so developer terminology stays out of victim-facing journaling.
 
 ## Do's and Don'ts
 
-- **Do** keep all safety, abuse, and support iconography completely absent from the Decoy Reader surface.
-- **Do** use calming lavender, cream, and muted purple tones throughout the Protected dashboard.
-- **Don't** use aggressive red warning screens unless an explicit emergency or user-confirmed Siren Mode is active.
-- **Don't** add excessive animations that could distract or slow down a user in a high-stress situation.
+- **Do** keep all safety, abuse, and support iconography completely absent from the Decoy Reader surface and public Sign In screen.
+- **Do** use full hairline borders and tinted surfaces; reserve coral-rose strictly for Quick Exit, Siren Mode, and physical indicators.
+- **Don't** place eyebrow/kicker labels above headings or one-sided accent stripes on rounded cards.
+- **Don't** add distracting animations or auto-trigger Siren Mode without explicit user confirmation.

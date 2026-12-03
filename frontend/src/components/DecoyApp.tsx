@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bell, BookOpen, LogOut, Search, Settings, Star, User, X } from 'lucide-react';
 import { apiFetch, setToken } from '../api';
 import { NOVELS, type Novel } from '../data/novels';
@@ -16,6 +16,18 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [notificationsRead, setNotificationsRead] = useState(false);
+  const dialogCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastFocusedRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (activeNovel || showSettings) {
+      lastFocusedRef.current = document.activeElement as HTMLElement | null;
+      window.setTimeout(() => dialogCloseBtnRef.current?.focus(), 0);
+    } else if (lastFocusedRef.current) {
+      lastFocusedRef.current.focus();
+      lastFocusedRef.current = null;
+    }
+  }, [activeNovel, showSettings]);
 
   // Disguised password change form
   const [currentPwd, setCurrentPwd] = useState('');
@@ -24,7 +36,16 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
   const [pwdFeedback, setPwdFeedback] = useState('');
   const [pwdSubmitting, setPwdSubmitting] = useState(false);
 
-  const categories = ['All', 'Contemporary Romance', 'Mystery', 'Drama', 'Historical Fiction', 'Adventure'];
+  const categories = [
+    'All',
+    'Contemporary Romance',
+    'Mystery',
+    'Drama',
+    'Epistolary',
+    'Coming of Age',
+    'Historical Fiction',
+    'Adventure',
+  ];
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -169,8 +190,8 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
               aria-selected={selectedCategory === cat}
               onClick={() => setSelectedCategory(cat)}
               className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === cat
-                ? 'bg-[#1e3a8a] text-white'
-                : 'bg-white border border-[#cbd5e1] text-[#334155] hover:bg-[#f3f6fa]'
+                  ? 'bg-[#1e3a8a] text-white'
+                  : 'bg-white border border-[#cbd5e1] text-[#334155] hover:bg-[#f3f6fa]'
                 }`}
             >
               {cat}
@@ -181,7 +202,7 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
         {/* Featured Banner */}
         <section className="rounded-2xl bg-[#1e3a8a] text-white p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-5 border border-[#1e40af]">
           <div className="space-y-2 max-w-xl">
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">The Silent Promise</h1>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight font-reader-serif">The Silent Promise</h1>
             <p className="text-sm text-[#dbeafe] leading-relaxed">
               Featured Pick by Clara Vance — Two estranged childhood friends reunite in a coastal town to fulfill a vow made ten summers ago.
             </p>
@@ -204,8 +225,17 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
             <span className="text-xs font-medium text-[#475569] tabular-nums">{filteredNovels.length} titles</span>
           </div>
           {filteredNovels.length === 0 ? (
-            <div className="rounded-2xl bg-white border border-[#dbe4f0] p-8 text-center text-sm text-[#475569]">
-              No titles match "{search}". Clear the search or choose another genre.
+            <div className="rounded-2xl bg-white border border-[#dbe4f0] p-8 text-center space-y-3">
+              <p className="text-sm text-[#475569]">
+                No titles match "{search}". Clear the search or choose another genre.
+              </p>
+              <button
+                type="button"
+                onClick={() => { setSearch(''); setSelectedCategory('All'); }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold hover:bg-[#dbeafe] transition"
+              >
+                Clear search &amp; filters
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
@@ -217,23 +247,25 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                   className="group text-left bg-white rounded-xl border border-[#dbe4f0] overflow-hidden hover:border-[#1d4ed8] transition flex flex-col"
                 >
                   <div
-                    className="h-52 p-3.5 flex flex-col justify-between text-white w-full"
-                    style={{
-                      backgroundImage: `url(${novel.coverImage})`,
-                      backgroundSize: "cover",
-                      backgroundPosition: "center",
-                    }}
-
-
-
-
-
-
+                    className="relative h-44 p-3.5 flex flex-col justify-between text-white w-full overflow-hidden"
+                    style={{ backgroundColor: novel.coverColor }}
                   >
-                    <span className="self-end px-2 py-0.5 rounded-full bg-black/30 text-[11px] font-semibold flex items-center gap-1 tabular-nums">
+                    <img
+                      src={novel.coverImage}
+                      alt={`${novel.title} cover`}
+                      loading="lazy"
+                      className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-black/30"
+                    />
+                    <span className="relative z-10 self-end px-2 py-0.5 rounded-full bg-black/45 text-[11px] font-semibold flex items-center gap-1 tabular-nums">
                       <Star className="w-3 h-3 fill-current" /> {novel.rating}
                     </span>
-                    <p className="font-bold text-sm leading-snug">{novel.title}</p>
+                    <p className="relative z-10 font-semibold text-base leading-snug font-reader-serif drop-shadow-xs">
+                      {novel.title}
+                    </p>
                   </div>
                   <div className="p-3 flex-1 flex flex-col justify-between space-y-2.5 w-full">
                     <div>
@@ -258,161 +290,159 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
       </main>
 
       {/* Novel Reader Modal */}
-      {
-        activeNovel && (
+      {activeNovel && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
+          onClick={() => setActiveNovel(null)}
+        >
           <div
-            className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
-            onClick={() => setActiveNovel(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="novel-modal-title"
+            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-lg w-full p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="novel-modal-title"
-              className="bg-white rounded-2xl border border-[#cbd5e1] max-w-lg w-full p-6 space-y-4 shadow-xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 id="novel-modal-title" className="text-xl font-bold text-[#0f172a]">
-                    {activeNovel.title}
-                  </h2>
-                  <p className="text-xs text-[#475569] mt-0.5 tabular-nums">
-                    by {activeNovel.author} • {activeNovel.chapters} Chapters
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveNovel(null)}
-                  aria-label="Close novel reader"
-                  className="w-11 h-11 -mr-2 -mt-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="novel-modal-title" className="text-xl font-bold text-[#0f172a] font-reader-serif">
+                  {activeNovel.title}
+                </h2>
+                <p className="text-xs text-[#475569] mt-0.5 tabular-nums">
+                  by {activeNovel.author} • {activeNovel.chapters} Chapters
+                </p>
               </div>
-              <p className="text-sm text-[#334155] leading-relaxed">{activeNovel.description}</p>
-              <div className="p-4 rounded-xl bg-[#fafaf8] border border-[#dbe4f0] font-reader-serif text-[#0f172a] text-base leading-relaxed">
-                "{activeNovel.sampleExcerpt}"
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setActiveNovel(null)}
-                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition"
-                >
-                  Close Reader
-                </button>
-              </div>
+              <button
+                ref={dialogCloseBtnRef}
+                type="button"
+                onClick={() => setActiveNovel(null)}
+                aria-label="Close novel reader"
+                className="w-11 h-11 -mr-2 -mt-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-sm text-[#334155] leading-relaxed">{activeNovel.description}</p>
+            <div className="p-4 rounded-xl bg-[#fafaf8] border border-[#dbe4f0] font-reader-serif text-[#0f172a] text-base leading-relaxed">
+              "{activeNovel.sampleExcerpt}"
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setActiveNovel(null)}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition"
+              >
+                Close Reader
+              </button>
             </div>
           </div>
-        )
-      }
+        </div>
+      )}
 
       {/* Account Settings Modal (contains Secret Access Mechanism) */}
-      {
-        showSettings && (
+      {showSettings && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
+          onClick={() => setShowSettings(false)}
+        >
           <div
-            className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
-            onClick={() => setShowSettings(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-modal-title"
+            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-md w-full p-6 space-y-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="settings-modal-title"
-              className="bg-white rounded-2xl border border-[#cbd5e1] max-w-md w-full p-6 space-y-5 shadow-xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between">
-                <h2 id="settings-modal-title" className="text-lg font-bold text-[#0f172a]">
-                  Account Settings
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowSettings(false)}
-                  aria-label="Close account settings"
-                  className="w-11 h-11 -mr-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+            <div className="flex items-center justify-between">
+              <h2 id="settings-modal-title" className="text-lg font-bold text-[#0f172a]">
+                Account Settings
+              </h2>
+              <button
+                ref={dialogCloseBtnRef}
+                type="button"
+                onClick={() => setShowSettings(false)}
+                aria-label="Close account settings"
+                className="w-11 h-11 -mr-2 rounded-xl hover:bg-[#f3f6fa] flex items-center justify-center text-[#334155]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-              <div className="p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] text-sm">
-                <p className="font-semibold text-[#0f172a]">{user.name}</p>
-                <p className="text-xs text-[#475569]">@{user.username} • Standard Reader</p>
-              </div>
+            <div className="p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] text-sm">
+              <p className="font-semibold text-[#0f172a]">{user.name}</p>
+              <p className="text-xs text-[#475569]">@{user.username} • Standard Reader</p>
+            </div>
 
-              <form onSubmit={handlePasswordChangeSubmit} className="space-y-3 border-t border-[#e2e8f0] pt-4">
-                <h3 className="text-sm font-bold text-[#0f172a]">Change Reading Password</h3>
-                <div>
-                  <label htmlFor="decoy-current-pwd" className="block text-xs font-medium text-[#334155] mb-1">
-                    Current Password
-                  </label>
-                  <input
-                    id="decoy-current-pwd"
-                    type="password"
-                    required
-                    value={currentPwd}
-                    onChange={(e) => setCurrentPwd(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="decoy-new-pwd" className="block text-xs font-medium text-[#334155] mb-1">
-                    New Password
-                  </label>
-                  <input
-                    id="decoy-new-pwd"
-                    type="password"
-                    value={newPwd}
-                    onChange={(e) => setNewPwd(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="decoy-confirm-pwd" className="block text-xs font-medium text-[#334155] mb-1">
-                    Confirm New Password
-                  </label>
-                  <input
-                    id="decoy-confirm-pwd"
-                    type="password"
-                    value={confirmNewPwd}
-                    onChange={(e) => setConfirmNewPwd(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                  />
-                </div>
-                {pwdFeedback && (
-                  <p role="status" className="text-xs text-[#334155] bg-[#f3f6fa] border border-[#dbe4f0] p-2.5 rounded-lg">
-                    {pwdFeedback}
-                  </p>
-                )}
-                <button
-                  type="submit"
-                  disabled={pwdSubmitting}
-                  className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition disabled:opacity-60"
-                >
-                  {pwdSubmitting ? 'Updating…' : 'Update Password'}
-                </button>
-              </form>
-
-              <div className="border-t border-[#e2e8f0] pt-3 flex justify-between items-center">
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  className="min-h-[40px] flex items-center gap-1.5 text-xs text-[#be123c] hover:underline font-semibold"
-                >
-                  <LogOut className="w-3.5 h-3.5" /> Sign Out
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSettings(false)}
-                  className="min-h-[40px] px-3 text-xs font-medium text-[#475569] hover:underline"
-                >
-                  Close
-                </button>
+            <form onSubmit={handlePasswordChangeSubmit} className="space-y-3 border-t border-[#e2e8f0] pt-4">
+              <h3 className="text-sm font-bold text-[#0f172a]">Change Reading Password</h3>
+              <div>
+                <label htmlFor="decoy-current-pwd" className="block text-xs font-medium text-[#334155] mb-1">
+                  Current Password
+                </label>
+                <input
+                  id="decoy-current-pwd"
+                  type="password"
+                  required
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                />
               </div>
+              <div>
+                <label htmlFor="decoy-new-pwd" className="block text-xs font-medium text-[#334155] mb-1">
+                  New Password
+                </label>
+                <input
+                  id="decoy-new-pwd"
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="decoy-confirm-pwd" className="block text-xs font-medium text-[#334155] mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  id="decoy-confirm-pwd"
+                  type="password"
+                  value={confirmNewPwd}
+                  onChange={(e) => setConfirmNewPwd(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                />
+              </div>
+              {pwdFeedback && (
+                <p role="status" className="text-xs text-[#334155] bg-[#f3f6fa] border border-[#dbe4f0] p-2.5 rounded-lg">
+                  {pwdFeedback}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={pwdSubmitting}
+                className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition disabled:opacity-60"
+              >
+                {pwdSubmitting ? 'Updating…' : 'Update Password'}
+              </button>
+            </form>
+
+            <div className="border-t border-[#e2e8f0] pt-3 flex justify-between items-center">
+              <button
+                type="button"
+                onClick={onLogout}
+                className="min-h-[40px] flex items-center gap-1.5 text-xs text-[#475569] hover:text-[#0f172a] hover:underline font-semibold"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Sign Out
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                className="min-h-[40px] px-3 text-xs font-medium text-[#475569] hover:underline"
+              >
+                Close
+              </button>
             </div>
           </div>
-        )
-      }
-    </div >
+        </div>
+      )}
+    </div>
   );
 };

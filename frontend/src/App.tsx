@@ -22,9 +22,18 @@ function ViewLoadingFallback() {
   );
 }
 
+function readSavedUser(): { user_id: number; name: string; username: string } | null {
+  try {
+    const raw = localStorage.getItem('novelist_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    localStorage.removeItem('novelist_user');
+    return null;
+  }
+}
+
 export function App() {
-  const savedUserRaw = localStorage.getItem('novelist_user');
-  const initialUser = savedUserRaw ? JSON.parse(savedUserRaw) : null;
+  const initialUser = readSavedUser();
   const [user, setUser] = useState<{ user_id: number; name: string; username: string } | null>(initialUser);
   const [view, setView] = useState<AppView>(getToken() && initialUser ? 'decoy' : 'auth');
 
