@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { BookOpen, Eye, EyeOff } from 'lucide-react';
 import { apiFetch, setToken } from '../api';
 
 interface AuthViewProps {
@@ -14,8 +14,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [secretPassword, setSecretPassword] = useState('');
-  const [trustedName, setTrustedName] = useState('');
-  const [trustedPhone, setTrustedPhone] = useState('');
   const isDemoMode =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('demo') === '1';
@@ -49,16 +47,20 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
     if (secretPassword.length < 4) {
-      setError('Reading passcode must be at least 4 characters.');
+      setError('Account PIN must be at least 4 characters.');
       return;
     }
     if (secretPassword === password) {
-      setError('Reading passcode must be different from your login password.');
+      setError('Account PIN must be different from your login password.');
       return;
     }
     setLoading(true);
@@ -73,8 +75,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             username,
             password,
             secret_access_password: secretPassword,
-            trusted_contact_name: trustedName || null,
-            trusted_contact_phone: trustedPhone || null,
           }),
         }
       );
@@ -90,36 +90,31 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
 
   if (tutorialUser) {
     return (
-      <div className="min-h-screen bg-[#f3f6fa] flex items-center justify-center p-4">
-        <div className="max-w-lg w-full bg-white rounded-2xl border border-[#cbd5e1] shadow-sm p-6 md:p-8 space-y-5">
+      <div className="min-h-screen bg-[#fafaf8] flex items-center justify-center p-4">
+        <div className="max-w-lg w-full bg-white rounded-2xl border border-[#dbe4f0] shadow-sm p-6 md:p-8 space-y-5">
           <div className="flex items-center gap-3 text-[#1e3a8a]">
-            <div className="w-10 h-10 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-[#1d4ed8]" />
+            <div className="w-10 h-10 rounded-xl bg-[#1e3a8a] text-white flex items-center justify-center shrink-0">
+              <BookOpen className="w-5 h-5" />
             </div>
             <h1 className="text-xl font-bold text-[#0f172a]">Welcome to Novelist, {tutorialUser.name}</h1>
           </div>
           <p className="text-sm text-[#475569] leading-relaxed">
-            Your reading account is ready. For your privacy and safety, Novelist always opens as a normal
-            novel-reading library.
+            Your reading library is ready. Your shelves, bookmarks, and preferences are saved to your account.
           </p>
-          <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl p-4 space-y-2.5 text-sm text-[#1e293b]">
-            <h2 className="font-semibold text-[#1e3a8a]">How to open your protected space</h2>
-            <ol className="list-decimal list-inside space-y-1.5 text-[#334155]">
-              <li>Open <strong>Account Settings</strong> from the top-right menu in the reading library.</li>
+          <div className="rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] p-4 text-xs text-[#334155] space-y-2">
+            <h2 className="font-bold text-[#1e3a8a] text-sm">How to open your private space</h2>
+            <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+              <li>Open <strong>Account Settings</strong> from the top-right profile menu in the library.</li>
               <li>Go to <strong>Change Reading Password</strong>.</li>
-              <li>Enter your <strong>Secret Access Password</strong> into the Current Password field and submit.</li>
-              <li>You will be discreetly switched to your private space.</li>
+              <li>Enter your <strong>Account PIN</strong> into the Current Password field and submit.</li>
             </ol>
-            <p className="text-xs text-[#475569] pt-1">
-              You can review these steps anytime inside the protected Safety tab.
-            </p>
           </div>
           <button
             type="button"
             onClick={() => onAuthenticated(tutorialUser)}
             className="w-full min-h-[44px] py-3 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white font-semibold text-sm transition"
           >
-            Continue to Novelist Library
+            Enter Novelist Library
           </button>
         </div>
       </div>
@@ -139,20 +134,43 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           Your personal library of stories, chapters, and quiet escapes.
         </p>
 
-        <div className="grid grid-cols-2 rounded-xl bg-[#f3f6fa] p-1 mb-6">
+        <div
+          className="grid grid-cols-2 rounded-xl bg-[#f3f6fa] p-1 mb-6"
+          role="tablist"
+          aria-label="Account mode"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              const next = mode === 'login' ? 'register' : 'login';
+              setMode(next);
+              setError('');
+              requestAnimationFrame(() => document.getElementById(`auth-tab-${next}`)?.focus());
+            }
+          }}
+        >
           <button
+            id="auth-tab-login"
             type="button"
+            role="tab"
+            aria-selected={mode === 'login'}
+            aria-controls="auth-panel-form"
+            tabIndex={mode === 'login' ? 0 : -1}
             onClick={() => { setMode('login'); setError(''); }}
-            className={`min-h-[40px] py-2 text-sm font-semibold rounded-lg transition ${
+            className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition ${
               mode === 'login' ? 'bg-white text-[#0f172a] shadow-xs' : 'text-[#475569]'
             }`}
           >
             Sign In
           </button>
           <button
+            id="auth-tab-register"
             type="button"
+            role="tab"
+            aria-selected={mode === 'register'}
+            aria-controls="auth-panel-form"
+            tabIndex={mode === 'register' ? 0 : -1}
             onClick={() => { setMode('register'); setError(''); }}
-            className={`min-h-[40px] py-2 text-sm font-semibold rounded-lg transition ${
+            className={`min-h-[44px] py-2 text-sm font-semibold rounded-lg transition ${
               mode === 'register' ? 'bg-white text-[#0f172a] shadow-xs' : 'text-[#475569]'
             }`}
           >
@@ -166,6 +184,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           </div>
         )}
 
+        <div id="auth-panel-form" role="tabpanel" aria-labelledby={mode === 'login' ? 'auth-tab-login' : 'auth-tab-register'}>
         {mode === 'login' ? (
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
@@ -178,7 +197,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="demo_reader"
+                placeholder="Reader username or email"
                 className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-white text-sm text-[#0f172a]"
               />
             </div>
@@ -205,14 +224,14 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             </button>
             {isDemoMode && (
               <div className="pt-2 p-3 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] text-left space-y-2">
-                <p className="text-[11px] text-[#475569] leading-relaxed">
-                  Evaluator demo mode (<code className="font-mono">?demo=1</code>). Protected unlock phrase inside Account Settings:{' '}
+                <p className="text-xs text-[#475569] leading-relaxed">
+                  Evaluator demo mode (<code className="font-mono">?demo=1</code>). Account Settings PIN:{' '}
                   <code className="font-mono text-[#1e3a8a]">safeplace</code>
                 </p>
                 <button
                   type="button"
                   onClick={() => { setUsername('demo_reader'); setPassword('ReaderPassword123!'); }}
-                  className="w-full min-h-[40px] py-2 rounded-lg bg-white border border-[#cbd5e1] hover:bg-[#eff6ff] text-[#1e3a8a] text-xs font-semibold transition"
+                  className="w-full min-h-[44px] py-2 rounded-lg bg-white border border-[#cbd5e1] hover:bg-[#eff6ff] text-[#1e3a8a] text-xs font-semibold transition"
                 >
                   Fill Demo Reader Credentials
                 </button>
@@ -231,7 +250,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm"
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -245,7 +264,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm"
                 />
               </div>
               <div>
@@ -258,88 +277,64 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                   required
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm"
                 />
               </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="reg-password" className="block text-xs font-semibold text-[#334155] mb-1">
-                  Password
+                  Password (6+ characters)
                 </label>
                 <input
                   id="reg-password"
                   type="password"
                   required
+                  minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm"
                 />
               </div>
               <div>
                 <label htmlFor="reg-confirm" className="block text-xs font-semibold text-[#334155] mb-1">
-                  Confirm
+                  Confirm Password
                 </label>
                 <input
                   id="reg-confirm"
                   type="password"
                   required
+                  minLength={6}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm"
                 />
               </div>
             </div>
             <div className="pt-2 border-t border-[#e2e8f0]">
               <label htmlFor="reg-secret" className="block text-xs font-semibold text-[#334155] mb-1.5">
-                Reading Passcode (separate from login password)
+                Account PIN (4+ characters, different from login password)
               </label>
               <div className="relative">
                 <input
                   id="reg-secret"
                   type={showSecret ? 'text' : 'password'}
                   required
+                  minLength={4}
+                  autoComplete="off"
                   value={secretPassword}
                   onChange={(e) => setSecretPassword(e.target.value)}
-                  placeholder="Choose a 4+ character passcode"
+                  placeholder="Choose a 4+ character PIN"
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm pr-11"
                 />
                 <button
                   type="button"
                   onClick={() => setShowSecret(!showSecret)}
-                  aria-label={showSecret ? 'Hide reading passcode' : 'Show reading passcode'}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-[#475569] hover:text-[#0f172a]"
+                  aria-label={showSecret ? 'Hide account PIN' : 'Show account PIN'}
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center text-[#475569] hover:text-[#0f172a]"
                 >
                   {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="reg-trusted-name" className="block text-xs font-semibold text-[#334155] mb-1">
-                  Backup Contact (Optional)
-                </label>
-                <input
-                  id="reg-trusted-name"
-                  type="text"
-                  value={trustedName}
-                  onChange={(e) => setTrustedName(e.target.value)}
-                  placeholder="Name"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                />
-              </div>
-              <div>
-                <label htmlFor="reg-trusted-phone" className="block text-xs font-semibold text-[#334155] mb-1">
-                  Contact Phone
-                </label>
-                <input
-                  id="reg-trusted-phone"
-                  type="tel"
-                  value={trustedPhone}
-                  onChange={(e) => setTrustedPhone(e.target.value)}
-                  placeholder="+6012..."
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] text-sm"
-                />
               </div>
             </div>
             <button
@@ -351,6 +346,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             </button>
           </form>
         )}
+        </div>
       </div>
     </div>
   );

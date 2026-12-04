@@ -127,6 +127,25 @@ def init_db() -> None:
             FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
             FOREIGN KEY (message_id) REFERENCES supportive_messages(message_id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS daily_checkins (
+            checkin_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            checkin_date TEXT NOT NULL,
+            mood TEXT NOT NULL CHECK(mood IN ('calm', 'hopeful', 'anxious', 'overwhelmed', 'hurt')),
+            stress_level INTEGER NOT NULL CHECK(stress_level BETWEEN 0 AND 100),
+            reflection_note TEXT DEFAULT '',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS user_safety_preferences (
+            user_id INTEGER PRIMARY KEY,
+            auto_alert_on_zero_hearts INTEGER NOT NULL DEFAULT 0,
+            last_known_hearts INTEGER NOT NULL DEFAULT 5,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        );
         """
     )
 
@@ -277,6 +296,32 @@ def init_db() -> None:
                 (demo_uid, "Sarah Lim (Demo)", "+6012-3456789", "Friend", "sms", "primary", 0),
                 (demo_uid, "Daniel Tan (Demo)", "+6019-8765432", "Sibling", "call", "secondary", 0),
             ],
+        )
+
+    # Ensure demo_reader has seeded daily check-ins and safety preferences
+    demo_row = cur.execute("SELECT user_id FROM users WHERE username = 'demo_reader'").fetchone()
+    if demo_row:
+        d_uid = demo_row[0]
+        if cur.execute("SELECT COUNT(*) FROM daily_checkins WHERE user_id = ?", (d_uid,)).fetchone()[0] == 0:
+            cur.executemany(
+                """
+                INSERT INTO daily_checkins (user_id, checkin_date, mood, stress_level, reflection_note)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [
+                    (d_uid, "2026-11-28", "anxious", 68, "Argument with fiancé about checking my phone."),
+                    (d_uid, "2026-11-29", "calm", 42, "Spent afternoon at sister's house; felt calmer."),
+                    (d_uid, "2026-11-30", "hurt", 86, "Loud shouting and threats late at night."),
+                    (d_uid, "2026-12-01", "overwhelmed", 78, "Still shaken after yesterday; kept notes private."),
+                    (d_uid, "2026-12-02", "anxious", 64, "Trying to keep things quiet at home."),
+                ],
+            )
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO user_safety_preferences (user_id, auto_alert_on_zero_hearts, last_known_hearts)
+            VALUES (?, 0, 2)
+            """,
+            (d_uid,),
         )
 
     conn.commit()

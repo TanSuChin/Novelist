@@ -29,6 +29,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   });
 
   if (!res.ok) {
+    if (res.status === 401 && path !== '/api/auth/login') {
+      clearSession();
+      window.dispatchEvent(new CustomEvent('novelist:unauthorized'));
+    }
     const err = await res.json().catch(() => ({ detail: 'Request failed' }));
     throw new Error(err.detail || `HTTP ${res.status}`);
   }

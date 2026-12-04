@@ -94,7 +94,7 @@ Novelist uses a **dual-surface visual system** built for one-handed mobile discr
 
 - **UI Workhorse:** `Public Sans, system-ui, -apple-system, sans-serif` across navigation, forms, and timeline metadata, with `tabular-nums` on timestamps, counts, and statistics.
 - **Literary Voice:** `Source Serif 4, Georgia, serif` for decoy novel titles, reader excerpts, and the protected daily supportive reminder.
-- **Accessibility:** Input placeholders use `#64748b` at full opacity (`4.76:1` on `#ffffff`, passing WCAG AA).
+- **Accessibility:** Input placeholders use `#475569` at full opacity (`6.99:1` on `#f3f6fa`, `7.58:1` on `#ffffff`, passing WCAG AA).
 
 ## Layout
 

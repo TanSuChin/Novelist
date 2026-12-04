@@ -24,7 +24,7 @@ export const UnderstandingAbuseView: React.FC = () => {
         <div className="space-y-1">
           <h3 className="text-lg font-bold text-[#0f172a]">Malaysia Domestic Violence Statistics</h3>
           <p className="text-xs text-[#475569] leading-relaxed">
-            Official reported police cases (PDRM / DOSM / KPWKM, 2023–Aug 2026). Police reports represent only
+            Official reported police cases (PDRM / DOSM / KPWKM, 2023–Aug 2026; 2026 covers Jan–Aug only). Police reports represent only
             reported incidents; advocacy groups (WAO) emphasize significant underreporting.
           </p>
         </div>
@@ -41,10 +41,34 @@ export const UnderstandingAbuseView: React.FC = () => {
           </ResponsiveContainer>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#e2e8f0]">
+        <div className="sr-only">
+          <table>
+            <caption>Official reported police domestic violence cases in Malaysia</caption>
+            <thead>
+              <tr>
+                <th>Period</th>
+                <th>Reported Cases</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              {MALAYSIA_DOMESTIC_VIOLENCE_TREND.map((row) => (
+                <tr key={row.year}>
+                  <td>{row.year}</td>
+                  <td>{row.cases.toLocaleString()}</td>
+                  <td>{row.source}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[#e2e8f0]" aria-label="Malaysia reported domestic violence cases by year">
           {MALAYSIA_DOMESTIC_VIOLENCE_TREND.map((row) => (
             <div key={row.year} className="p-2.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0]">
-              <p className="text-[11px] font-medium text-[#475569]">{row.year}</p>
+              <p className="text-xs font-medium text-[#475569]">
+                {row.year.includes('2026') ? '2026 (Jan–Aug, partial)' : row.year}
+              </p>
               <p className="text-base font-bold text-[#1e3a8a] tabular-nums">{row.cases.toLocaleString()}</p>
             </div>
           ))}
@@ -55,11 +79,14 @@ export const UnderstandingAbuseView: React.FC = () => {
       <div className="grid md:grid-cols-2 gap-4">
         <section className="bg-white rounded-2xl p-6 border border-[#dbe4f0] space-y-3">
           <h3 className="text-base font-bold text-[#0f172a]">Global Intimate Partner Violence (WHO)</h3>
+          <p className="text-xs text-[#475569] leading-relaxed">
+            WHO global surveys focus primarily on women; men and people of all genders also experience domestic abuse (see Male Victimization note).
+          </p>
           {GLOBAL_IPV_STATS.map((stat) => (
             <div key={stat.label} className="p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0]">
               <div className="flex justify-between items-baseline">
                 <span className="text-2xl font-bold text-[#1e3a8a] tabular-nums">{stat.percentage}%</span>
-                <span className="text-[11px] font-medium text-[#475569]">{stat.source}</span>
+                <span className="text-xs font-medium text-[#475569]">{stat.source}</span>
               </div>
               <p className="text-xs text-[#334155] mt-1 leading-relaxed">{stat.label}</p>
             </div>

@@ -21,10 +21,18 @@ import {
 import { apiFetch } from '../api';
 import { MALAYSIA_RESOURCES } from '../data/supportResources';
 import { UnderstandingAbuseView } from './UnderstandingAbuseView';
+import {
+  AbuseFrequencyChartCard,
+  AutoAlertPreferenceCard,
+  DailyCheckinCard,
+  HeartWellbeingCard,
+  MalaysiaAICoachView,
+  type WellbeingStatus,
+} from './WellbeingWidgets';
 
 type PrimaryTab = 'home' | 'records' | 'support' | 'safety';
-type RecordsSubTab = 'history' | 'recordings' | 'reports';
-type SupportSubTab = 'helplines' | 'messages' | 'learn';
+type RecordsSubTab = 'history' | 'trends' | 'recordings' | 'reports';
+type SupportSubTab = 'helplines' | 'ai_guide' | 'messages' | 'learn';
 type SafetySubTab = 'monitor' | 'contacts';
 
 interface ProtectedAppProps {
@@ -70,6 +78,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   };
 
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [summary, setSummary] = useState<any>(null);
   const [incidents, setIncidents] = useState<any[]>([]);
@@ -77,7 +86,18 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   const [reports, setReports] = useState<any[]>([]);
   const [contacts, setContacts] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
+  const [wellbeing, setWellbeing] = useState<WellbeingStatus | null>(null);
+  const [recordSearch, setRecordSearch] = useState('');
+  const [recordFilter, setRecordFilter] = useState<'all' | 'psychological' | 'physical'>('all');
+  const [messageFilter, setMessageFilter] = useState<'all' | 'saved'>('all');
+  const [aiReplyState, setAiReplyState] = useState<{
+    lastAsked: string;
+    reply: WellbeingStatus['ai_guidance'] | null;
+  }>({ lastAsked: '', reply: null });
   const [statusBanner, setStatusBanner] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const isDemoMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('demo') === '1';
 
   // Two-step confirmation for destructive deletions & high-stakes actions
   const [confirmDelete, setConfirmDelete] = useState<{ type: 'incident' | 'recording' | 'contact'; id: number } | null>(null);
@@ -87,14 +107,19 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   const [logMode, setLogMode] = useState<'journal' | 'voice'>('journal');
   const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceNoteText, setVoiceNoteText] = useState('');
+  const [playingRecordingId, setPlayingRecordingId] = useState<number | null>(null);
   const [safetyMode, setSafetyMode] = useState<'silent' | 'siren'>('silent');
   const [sirenConfirm, setSirenConfirm] = useState(false);
   const [sirenActive, setSirenActive] = useState(false);
   const [simTranscript, setSimTranscript] = useState('');
+  const [incidentDate, setIncidentDate] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [incidentTime, setIncidentTime] = useState(() => new Date().toTimeString().slice(0, 5));
   const [simImpact, setSimImpact] = useState(false);
   const [simIntensity, setSimIntensity] = useState(false);
   const [simThreshold, setSimThreshold] = useState(3);
   const [simResult, setSimResult] = useState<any>(null);
+  const [voiceResult, setVoiceResult] = useState<any>(null);
 
   // New Contact Form
   const [newContact, setNewContact] = useState({
@@ -107,14 +132,16 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   });
 
   const loadAll = async () => {
+    setLoadFailed(false);
     try {
-      const [sum, inc, rec, rep, con, msg] = await Promise.all([
+      const [sum, inc, rec, rep, con, msg, wb] = await Promise.all([
         apiFetch('/api/dashboard/summary'),
         apiFetch<any[]>('/api/incidents'),
         apiFetch<any[]>('/api/recordings'),
         apiFetch<any[]>('/api/reports'),
         apiFetch<any[]>('/api/contacts'),
         apiFetch<any[]>('/api/supportive-messages'),
+        apiFetch<WellbeingStatus>('/api/wellbeing/status'),
       ]);
       setSummary(sum);
       setIncidents(inc);
@@ -122,8 +149,14 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
       setReports(rep);
       setContacts(con);
       setMessages(msg);
-    } catch (e: any) {
-      setStatusBanner({ text: e.message || 'Unable to refresh your records right now.', tone: 'error' });
+      setWellbeing(wb);
+      setAiReplyState({ lastAsked: '', reply: null });
+    } catch {
+      setLoadFailed(true);
+      setStatusBanner({
+        text: 'Unable to load your private records right now. Check your connection and try again.',
+        tone: 'error',
+      });
     } finally {
       setLoading(false);
     }
@@ -151,6 +184,10 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!simTranscript.trim()) {
+      setStatusBanner({ text: 'Please write a short note before saving.', tone: 'error' });
+      return;
+    }
     setStatusBanner(null);
     setBusyAction(true);
     try {
@@ -163,10 +200,16 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           has_vocal_intensity_spike: simIntensity,
           threshold: simThreshold,
           mode: safetyMode,
+          incident_date: incidentDate || undefined,
+          incident_time: incidentTime || undefined,
         }),
       });
       setSimResult(res);
-      setStatusBanner({ text: 'Session analyzed and saved privately to your records.', tone: 'info' });
+      setSimTranscript('');
+      setStatusBanner({
+        text: res.heart_alert_message || 'Entry saved privately to your records.',
+        tone: res.auto_alert_triggered ? 'error' : 'info',
+      });
       await loadAll();
     } catch (err: any) {
       setStatusBanner({ text: err.message || 'Could not analyze this session.', tone: 'error' });
@@ -245,12 +288,110 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
     }
   };
 
+  const handleToggleAutoAlert = async (enabled: boolean) => {
+    setBusyAction(true);
+    try {
+      const res = await apiFetch<any>('/api/wellbeing/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ auto_alert_on_zero_hearts: enabled }),
+      });
+      setWellbeing(res);
+      setStatusBanner({
+        text: res.heart_alert_message || (enabled ? 'Auto-alert on 0 hearts enabled.' : 'Auto-alert on 0 hearts disabled.'),
+        tone: res.auto_alert_triggered ? 'error' : 'info',
+      });
+      await loadAll();
+    } catch (err: any) {
+      setStatusBanner({ text: err.message || 'Could not update auto-alert preference.', tone: 'error' });
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleCheckinSubmitted = async (res: any) => {
+    setWellbeing(res);
+    setStatusBanner({
+      text: res.heart_alert_message || 'Daily stress and mood check-in recorded.',
+      tone: res.auto_alert_triggered ? 'error' : 'info',
+    });
+    await loadAll();
+  };
+
   const handleToggleSaveMessage = async (id: number) => {
     try {
-      await apiFetch(`/api/supportive-messages/${id}/toggle-save`, { method: 'POST' });
+      const res = await apiFetch<{ saved: boolean }>(`/api/supportive-messages/${id}/toggle-save`, { method: 'POST' });
+      setStatusBanner({
+        text: res.saved ? 'Message saved to your favorites.' : 'Message removed from saved.',
+        tone: 'info',
+      });
       await loadAll();
     } catch (err: any) {
       setStatusBanner({ text: err.message || 'Could not update saved message.', tone: 'error' });
+    }
+  };
+
+  const handleToggleContactExclude = async (contact: any) => {
+    setBusyAction(true);
+    try {
+      const nextVal = contact.exclude_abuser_linked !== 1;
+      await apiFetch(`/api/contacts/${contact.contact_id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ exclude_abuser_linked: nextVal }),
+      });
+      setStatusBanner({
+        text: nextVal
+          ? `${contact.contact_name} excluded from emergency alerts.`
+          : `${contact.contact_name} included in emergency alerts.`,
+        tone: 'info',
+      });
+      await loadAll();
+    } catch (err: any) {
+      setStatusBanner({ text: err.message || 'Could not update contact preference.', tone: 'error' });
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const switchSafetyTab = (next: 'monitor' | 'contacts') => {
+    if (next !== 'monitor') {
+      setVoiceRecording(false);
+      setVoiceSeconds(0);
+      setSirenActive(false);
+      setSirenConfirm(false);
+    }
+    setSafetyTab(next);
+  };
+
+  const switchTab = (next: PrimaryTab) => {
+    setConfirmDelete(null);
+    setConfirmAction(null);
+    setVoiceRecording(false);
+    setVoiceSeconds(0);
+    setSirenActive(false);
+    setSirenConfirm(false);
+    setStatusBanner((prev) => (prev?.tone === 'info' ? null : prev));
+    setTab(next);
+  };
+
+  const handleSubTabKeyDown = <T extends string>(
+    e: React.KeyboardEvent,
+    idPrefix: string,
+    order: readonly T[],
+    current: T,
+    onSelect: (next: T) => void
+  ) => {
+    const idx = order.indexOf(current);
+    if (idx === -1) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = order[(idx + 1) % order.length];
+      onSelect(next);
+      requestAnimationFrame(() => document.getElementById(`${idPrefix}-tab-${next}`)?.focus());
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = order[(idx - 1 + order.length) % order.length];
+      onSelect(next);
+      requestAnimationFrame(() => document.getElementById(`${idPrefix}-tab-${next}`)?.focus());
     }
   };
 
@@ -263,16 +404,18 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
 
   const openJournalLog = () => {
     setLogMode('journal');
+    setVoiceResult(null);
     setSafetyMode('silent');
     setSafetyTab('monitor');
-    setTab('safety');
+    switchTab('safety');
   };
 
   const openVoiceCapture = () => {
     setLogMode('voice');
+    setSimResult(null);
     setSafetyMode('silent');
     setSafetyTab('monitor');
-    setTab('safety');
+    switchTab('safety');
   };
 
   const handleStopAndSaveVoice = async () => {
@@ -281,7 +424,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
     setStatusBanner(null);
     const durationLabel = `${String(Math.floor(voiceSeconds / 60)).padStart(2, '0')}:${String(voiceSeconds % 60).padStart(2, '0')}`;
     const noteText =
-      simTranscript.trim() ||
+      voiceNoteText.trim() ||
       `Voice note captured in ${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mode (${durationLabel}).`;
     try {
       const res = await apiFetch<any>('/api/detection/analyze', {
@@ -295,10 +438,13 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           mode: safetyMode,
         }),
       });
-      setSimResult(res);
+      setVoiceResult(res);
       setVoiceSeconds(0);
-      setSimTranscript('');
-      setStatusBanner({ text: 'Voice note saved privately to your records.', tone: 'info' });
+      setVoiceNoteText('');
+      setStatusBanner({
+        text: res.heart_alert_message || 'Voice note saved privately to your records.',
+        tone: res.auto_alert_triggered ? 'error' : 'info',
+      });
       await loadAll();
     } catch (err: any) {
       setStatusBanner({ text: err.message || 'Could not save voice note.', tone: 'error' });
@@ -334,7 +480,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                 key={item.id}
                 type="button"
                 aria-current={tab === item.id ? 'page' : undefined}
-                onClick={() => setTab(item.id)}
+                onClick={() => switchTab(item.id)}
                 className={`min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
                   tab === item.id
                     ? 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
@@ -353,7 +499,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
             Signed in as <strong className="text-[#0f172a]">{user.name}</strong>
           </p>
           <p className="leading-relaxed">
-            Quick Exit (<kbd className="font-mono text-[11px]">Shift+Esc</kbd>) returns immediately to the decoy reader; it cannot erase browser history.
+            Quick Exit (<kbd className="font-mono text-xs">Shift+Esc</kbd>) returns immediately to the decoy reader; it cannot erase browser history.
           </p>
         </div>
       </aside>
@@ -377,21 +523,36 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
       <main className="flex-1 p-4 md:p-8 max-w-4xl w-full mx-auto space-y-5">
         {statusBanner && (
           <div
-            role="status"
-            className={`p-3.5 rounded-xl border text-sm flex justify-between items-center gap-3 ${
+            role={statusBanner.tone === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
+            className={`sticky top-16 md:top-4 z-20 shadow-sm p-3.5 rounded-xl border text-sm flex flex-wrap justify-between items-center gap-3 ${
               statusBanner.tone === 'error'
                 ? 'bg-[#fff1f2] border-[#fecdd3] text-[#be123c]'
                 : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e3a8a]'
             }`}
           >
             <span>{statusBanner.text}</span>
-            <button
-              type="button"
-              onClick={() => setStatusBanner(null)}
-              className="min-h-[36px] px-2.5 text-xs font-semibold underline shrink-0"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {loadFailed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    loadAll();
+                  }}
+                  className="min-h-[44px] px-3 rounded-lg bg-white border border-[#fecdd3] text-xs font-semibold"
+                >
+                  Retry loading
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setStatusBanner(null)}
+                className="min-h-[44px] px-3 text-xs font-semibold underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -437,7 +598,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   type="button"
                   onClick={() => {
                     setSupportTab('helplines');
-                    setTab('support');
+                    switchTab('support');
                   }}
                   className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold text-[#0f766e] hover:bg-[#ccfbf1] transition"
                 >
@@ -473,98 +634,130 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
               </button>
             </section>
 
-            {/* Compact Overview Counts */}
+            {/* Wellbeing Shield, Daily Check-In & AI Guide Link */}
+            {loading && !wellbeing ? (
+              <div className="bg-white rounded-2xl border border-[#dbe4f0] p-6 text-sm text-[#475569]">
+                Loading your wellbeing status…
+              </div>
+            ) : loadFailed && !wellbeing ? (
+              <div className="bg-white rounded-2xl border border-[#fecdd3] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold text-[#881337]">Unable to load your private wellbeing records</h2>
+                  <p className="text-xs text-[#475569]">
+                    Check that your backend connection is active and try again.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setLoading(true); loadAll(); }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold transition shrink-0"
+                >
+                  Retry Loading Records
+                </button>
+              </div>
+            ) : (
+              wellbeing && (
+                <>
+                  <HeartWellbeingCard
+                    wellbeing={wellbeing}
+                    onOpenSafetySettings={() => {
+                      setSafetyTab('contacts');
+                      switchTab('safety');
+                    }}
+                    onOpenFrequencyGraph={() => {
+                      setRecordsTab('trends');
+                      switchTab('records');
+                    }}
+                  />
+
+                  <DailyCheckinCard
+                    recentCheckins={wellbeing.recent_checkins}
+                    onSubmitted={handleCheckinSubmitted}
+                    onError={(msg) => setStatusBanner({ text: msg, tone: 'error' })}
+                  />
+
+                  <section className="bg-white border border-[#dbe4f0] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <h2 className="text-sm font-bold text-[#0f766e]">
+                        Malaysia Support Guide · {wellbeing.ai_guidance.headline}
+                      </h2>
+                      <p className="text-xs text-[#334155] leading-relaxed">
+                        {wellbeing.ai_guidance.summary}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSupportTab('ai_guide');
+                        switchTab('support');
+                      }}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0f766e] hover:bg-[#115e59] text-white text-xs font-semibold transition shrink-0"
+                    >
+                      Open AI Guide
+                    </button>
+                  </section>
+                </>
+              )
+            )}
+
+            {/* Recent Entries Timeline (Top 3) */}
             {loading ? (
               <div className="bg-white rounded-2xl border border-[#dbe4f0] p-6 text-sm text-[#475569]">
-                Loading your private summary…
+                Loading recent entries…
               </div>
             ) : (
               summary && (
-                <>
-                  <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <section className="bg-white rounded-2xl p-5 border border-[#dbe4f0] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold text-[#0f172a]">Recent Entries</h2>
                     <button
                       type="button"
-                      onClick={() => { setRecordsTab('history'); setTab('records'); }}
-                      className="text-left bg-white p-4 rounded-xl border border-[#dbe4f0] hover:border-[#1d4ed8] transition"
+                      onClick={() => { setRecordsTab('history'); switchTab('records'); }}
+                      className="text-xs font-semibold text-[#1d4ed8] hover:underline min-h-[44px] px-2 tabular-nums"
                     >
-                      <p className="text-xs font-medium text-[#475569]">Incidents</p>
-                      <p className="text-2xl font-bold text-[#0f172a] mt-1 tabular-nums">{summary.total_incidents}</p>
+                      View all ({summary.total_incidents})
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => { setRecordsTab('recordings'); setTab('records'); }}
-                      className="text-left bg-white p-4 rounded-xl border border-[#dbe4f0] hover:border-[#1d4ed8] transition"
-                    >
-                      <p className="text-xs font-medium text-[#475569]">Audio Clips</p>
-                      <p className="text-2xl font-bold text-[#0f172a] mt-1 tabular-nums">{summary.audio_recordings}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setRecordsTab('reports'); setTab('records'); }}
-                      className="text-left bg-white p-4 rounded-xl border border-[#dbe4f0] hover:border-[#1d4ed8] transition"
-                    >
-                      <p className="text-xs font-medium text-[#475569]">Pending Reports</p>
-                      <p className="text-2xl font-bold text-[#1d4ed8] mt-1 tabular-nums">{summary.pending_reports}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setSafetyTab('contacts'); setTab('safety'); }}
-                      className="text-left bg-white p-4 rounded-xl border border-[#dbe4f0] hover:border-[#1d4ed8] transition"
-                    >
-                      <p className="text-xs font-medium text-[#475569]">Trusted Contacts</p>
-                      <p className="text-2xl font-bold text-[#0f766e] mt-1 tabular-nums">{summary.trusted_contacts}</p>
-                    </button>
-                  </section>
-
-                  {/* Recent Entries Timeline */}
-                  <section className="bg-white rounded-2xl p-5 border border-[#dbe4f0] space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-base font-bold text-[#0f172a]">Recent Entries</h2>
-                      <button
-                        type="button"
-                        onClick={() => { setRecordsTab('history'); setTab('records'); }}
-                        className="text-xs font-semibold text-[#1d4ed8] hover:underline min-h-[36px] px-2"
-                      >
-                        View all
-                      </button>
-                    </div>
-                    {summary.recent_incidents.length === 0 ? (
-                      <p className="text-sm text-[#475569]">
-                        No incidents recorded yet. Tap "Log Incident" above whenever you are ready.
-                      </p>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {summary.recent_incidents.map((inc: any) => (
-                          <article
-                            key={inc.incident_id}
-                            className="p-3.5 rounded-xl bg-[#f8fafc] border border-[#dbe4f0] space-y-1.5"
-                          >
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold capitalize ${
-                                    inc.incident_type === 'physical'
-                                      ? 'bg-[#fff1f2] text-[#be123c] border border-[#fecdd3]'
-                                      : 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
-                                  }`}
-                                >
-                                  {inc.incident_type}
-                                </span>
-                                <span className="text-xs font-medium text-[#475569] tabular-nums">
-                                  {inc.incident_date} • {inc.incident_time}
-                                </span>
-                              </div>
-                              <span className="text-xs font-semibold text-[#475569] capitalize">
-                                {inc.reporting_status.replace('_', ' ')}
+                  </div>
+                  {summary.recent_incidents.length === 0 ? (
+                    <p className="text-sm text-[#475569]">
+                      No incidents recorded yet. Tap "Log Incident" above whenever you are ready.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {summary.recent_incidents.slice(0, 3).map((inc: any) => (
+                        <article
+                          key={inc.incident_id}
+                          className="p-3.5 rounded-xl bg-[#f8fafc] border border-[#dbe4f0] space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-xs font-semibold capitalize ${
+                                  inc.incident_type === 'physical'
+                                    ? 'bg-[#fff1f2] text-[#be123c] border border-[#fecdd3]'
+                                    : 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
+                                }`}
+                              >
+                                {inc.incident_type}
+                              </span>
+                              <span className="text-xs font-medium text-[#475569] tabular-nums">
+                                {inc.incident_date} • {inc.incident_time}
                               </span>
                             </div>
-                            <p className="text-sm text-[#0f172a] leading-relaxed">{inc.description}</p>
-                          </article>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                </>
+                            <span className="text-xs font-semibold text-[#475569]">
+                              {inc.reporting_status === 'submitted_demo'
+                                ? 'Submitted (Demo)'
+                                : inc.reporting_status === 'prepared'
+                                ? 'Prepared'
+                                : 'Private'}
+                            </span>
+                          </div>
+                          <p className="text-sm text-[#0f172a] leading-relaxed">{inc.description}</p>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
               )
             )}
 
@@ -580,10 +773,11 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h1 className="text-xl font-bold text-[#0f172a]">Records &amp; Evidence</h1>
-              <div className="grid grid-cols-3 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist">
+              <div className="grid grid-cols-4 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist" aria-label="Records sections">
                 {(
                   [
                     { id: 'history', label: 'History' },
+                    { id: 'trends', label: 'Trends' },
                     { id: 'recordings', label: 'Audio' },
                     { id: 'reports', label: 'Reports' },
                   ] as const
@@ -592,9 +786,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                     key={sub.id}
                     type="button"
                     role="tab"
+                    id={`records-tab-${sub.id}`}
                     aria-selected={recordsTab === sub.id}
+                    aria-controls="records-panel"
+                    tabIndex={recordsTab === sub.id ? 0 : -1}
                     onClick={() => setRecordsTab(sub.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    onKeyDown={(e) =>
+                      handleSubTabKeyDown(e, 'records', ['history', 'trends', 'recordings', 'reports'] as const, sub.id, setRecordsTab)
+                    }
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition ${
                       recordsTab === sub.id ? 'bg-[#1d4ed8] text-white' : 'text-[#475569] hover:text-[#0f172a]'
                     }`}
                   >
@@ -604,13 +804,74 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
               </div>
             </div>
 
+            <div id="records-panel" role="tabpanel" aria-labelledby={`records-tab-${recordsTab}`} className="space-y-5">
+
+            {recordsTab === 'trends' && (
+              wellbeing ? (
+                <AbuseFrequencyChartCard wellbeing={wellbeing} />
+              ) : (
+                <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] text-sm text-[#475569] flex items-center justify-between gap-3">
+                  <span>{loadFailed ? 'Unable to load trend data.' : 'Loading trend data…'}</span>
+                  {loadFailed && (
+                    <button
+                      type="button"
+                      onClick={() => { setLoading(true); loadAll(); }}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )
+            )}
+
             {recordsTab === 'history' && (
               <div className="space-y-4">
                 <p className="text-xs text-[#475569]">
-                  Psychological abuse records remain private unless you explicitly choose to submit a report.
+                  Psychological abuse records remain private unless you explicitly choose to prepare a report.
                 </p>
-                {(['psychological', 'physical'] as const).map((type) => {
-                  const filtered = incidents.filter((i) => i.incident_type === type);
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={recordSearch}
+                    onChange={(e) => setRecordSearch(e.target.value)}
+                    aria-label="Search recorded incidents"
+                    placeholder="Search entries or phrases..."
+                    className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm"
+                  />
+                  <div className="grid grid-cols-3 rounded-xl bg-white border border-[#dbe4f0] p-1" role="group" aria-label="Filter incident type">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'psychological', label: 'Emotional' },
+                        { id: 'physical', label: 'Physical' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        aria-pressed={recordFilter === f.id}
+                        onClick={() => setRecordFilter(f.id)}
+                        className={`min-h-[44px] px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                          recordFilter === f.id ? 'bg-[#1d4ed8] text-white' : 'text-[#475569]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {(['psychological', 'physical'] as const)
+                  .filter((type) => recordFilter === 'all' || recordFilter === type)
+                  .map((type) => {
+                  const q = recordSearch.trim().toLowerCase();
+                  const filtered = incidents.filter(
+                    (i) =>
+                      i.incident_type === type &&
+                      (!q ||
+                        i.description.toLowerCase().includes(q) ||
+                        (i.detected_phrases && i.detected_phrases.toLowerCase().includes(q)))
+                  );
                   return (
                     <section key={type} className="bg-white rounded-2xl p-5 border border-[#dbe4f0] space-y-3">
                       <h2 className="text-base font-bold text-[#0f172a] tabular-nums">
@@ -618,7 +879,30 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         {filtered.length})
                       </h2>
                       {filtered.length === 0 ? (
-                        <p className="text-sm text-[#475569]">No {type} incidents recorded.</p>
+                        <div className="space-y-2.5">
+                          <p className="text-sm text-[#475569]">
+                            {q
+                              ? `No ${type} entries match "${recordSearch}".`
+                              : `No ${type} incidents recorded.`}
+                          </p>
+                          {(q || recordFilter !== 'all') ? (
+                            <button
+                              type="button"
+                              onClick={() => { setRecordSearch(''); setRecordFilter('all'); }}
+                              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold"
+                            >
+                              Clear search &amp; filters
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={openJournalLog}
+                              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold"
+                            >
+                              Log Incident
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         filtered.map((inc) => (
                           <div key={inc.incident_id} className="p-4 rounded-xl bg-[#f8fafc] border border-[#dbe4f0] space-y-2.5">
@@ -628,14 +912,27 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                                   <span className="text-xs font-semibold text-[#1e3a8a] tabular-nums">
                                     {inc.incident_date} at {inc.incident_time}
                                   </span>
-                                  <span className="text-xs text-[#475569] tabular-nums">
-                                    Confidence: {Math.round(inc.detection_confidence * 100)}%
+                                  <span className="px-2 py-0.5 rounded-md bg-[#eff6ff] border border-[#bfdbfe] text-[#1d4ed8] text-xs font-semibold">
+                                    {inc.reporting_status === 'submitted_demo'
+                                      ? 'Submitted (Demo)'
+                                      : inc.reporting_status === 'prepared'
+                                      ? 'Prepared'
+                                      : 'Private'}
                                   </span>
+                                  {isDemoMode && (
+                                    <span className="text-xs text-[#475569] tabular-nums">
+                                      Confidence: {Math.round(inc.detection_confidence * 100)}%
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-sm text-[#0f172a] mt-1 leading-relaxed">{inc.description}</p>
                                 {inc.detected_phrases && (
-                                  <p className="text-xs text-[#be123c] mt-1">
-                                    <strong>Detected phrases:</strong> {inc.detected_phrases}
+                                  <p
+                                    className={`text-xs mt-1 ${
+                                      inc.incident_type === 'physical' ? 'text-[#be123c]' : 'text-[#1e3a8a]'
+                                    }`}
+                                  >
+                                    <strong>Key phrases:</strong> {inc.detected_phrases}
                                   </p>
                                 )}
                               </div>
@@ -645,14 +942,14 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                                     type="button"
                                     disabled={busyAction}
                                     onClick={handleDeleteConfirmed}
-                                    className="min-h-[36px] px-2.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
+                                    className="min-h-[44px] px-2.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
                                   >
                                     Confirm
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDelete(null)}
-                                    className="min-h-[36px] px-2.5 rounded-lg border border-[#cbd5e1] text-xs font-medium text-[#475569]"
+                                    className="min-h-[44px] px-2.5 rounded-lg border border-[#cbd5e1] text-xs font-medium text-[#475569]"
                                   >
                                     Cancel
                                   </button>
@@ -682,14 +979,14 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                                         setConfirmAction(null);
                                         await handleSubmitReport(inc.incident_id);
                                       }}
-                                      className="min-h-[36px] px-3 rounded-lg bg-[#1d4ed8] text-white text-xs font-semibold"
+                                      className="min-h-[44px] px-3 rounded-lg bg-[#1d4ed8] text-white text-xs font-semibold"
                                     >
                                       Confirm Submit
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setConfirmAction(null)}
-                                      className="min-h-[36px] px-2.5 rounded-lg border border-[#cbd5e1] bg-white text-xs font-medium text-[#475569]"
+                                      className="min-h-[44px] px-2.5 rounded-lg border border-[#cbd5e1] bg-white text-xs font-medium text-[#475569]"
                                     >
                                       Cancel
                                     </button>
@@ -699,7 +996,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                                     type="button"
                                     disabled={busyAction}
                                     onClick={() => setConfirmAction({ type: 'report', id: inc.incident_id })}
-                                    className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold transition disabled:opacity-60"
+                                    className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold transition disabled:opacity-60"
                                   >
                                     Submit Official Report (Demo)
                                   </button>
@@ -707,35 +1004,61 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                               )}
                               {inc.incident_type === 'physical' && (
                                 confirmAction?.type === 'notify' && confirmAction.id === inc.incident_id ? (
-                                  <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#fff1f2] border border-[#fecdd3]">
-                                    <span className="text-xs text-[#881337] font-medium">
-                                      Send simulated alert to non-excluded trusted contacts?
-                                    </span>
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={async () => {
-                                        setConfirmAction(null);
-                                        await handleNotifyEmergency(inc.incident_id);
-                                      }}
-                                      className="min-h-[36px] px-3 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
-                                    >
-                                      Confirm Notify
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmAction(null)}
-                                      className="min-h-[36px] px-2.5 rounded-lg border border-[#fecdd3] bg-white text-xs font-medium text-[#be123c]"
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
+                                  contacts.filter((c) => c.exclude_abuser_linked === 0).length === 0 ? (
+                                    <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#fff1f2] border border-[#fecdd3]">
+                                      <span className="text-xs text-[#881337] font-medium">
+                                        No active non-excluded trusted contacts configured.
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setConfirmAction(null);
+                                          setSafetyTab('contacts');
+                                          switchTab('safety');
+                                        }}
+                                        className="min-h-[44px] px-3 rounded-lg bg-[#1d4ed8] text-white text-xs font-semibold"
+                                      >
+                                        Open Trusted Contacts
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmAction(null)}
+                                        className="min-h-[44px] px-2.5 rounded-lg border border-[#fecdd3] bg-white text-xs font-medium text-[#be123c]"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#fff1f2] border border-[#fecdd3]">
+                                      <span className="text-xs text-[#881337] font-medium">
+                                        Send simulated alert to non-excluded trusted contacts?
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={async () => {
+                                          setConfirmAction(null);
+                                          await handleNotifyEmergency(inc.incident_id);
+                                        }}
+                                        className="min-h-[44px] px-3 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
+                                      >
+                                        Confirm Notify
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmAction(null)}
+                                        className="min-h-[44px] px-2.5 rounded-lg border border-[#fecdd3] bg-white text-xs font-medium text-[#be123c]"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  )
                                 ) : (
                                   <button
                                     type="button"
                                     disabled={busyAction}
                                     onClick={() => setConfirmAction({ type: 'notify', id: inc.incident_id })}
-                                    className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#be123c] hover:bg-[#9f1239] text-white text-xs font-semibold transition disabled:opacity-60"
+                                    className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-[#be123c] hover:bg-[#9f1239] text-white text-xs font-semibold transition disabled:opacity-60"
                                   >
                                     Notify Trusted Contacts (Simulated)
                                   </button>
@@ -757,8 +1080,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   Recordings are only captured during explicitly activated safety-monitoring sessions.
                 </p>
                 {recordings.length === 0 ? (
-                  <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] text-sm text-[#475569]">
-                    No audio recordings saved yet.
+                  <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <p className="text-sm text-[#475569]">No audio recordings saved yet.</p>
+                    <button
+                      type="button"
+                      onClick={openVoiceCapture}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold shrink-0"
+                    >
+                      Open Voice Note
+                    </button>
                   </div>
                 ) : (
                   <div className="grid gap-4">
@@ -777,14 +1107,14 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                                 type="button"
                                 disabled={busyAction}
                                 onClick={handleDeleteConfirmed}
-                                className="min-h-[36px] px-2.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
+                                className="min-h-[44px] px-2.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
                               >
                                 Confirm
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelete(null)}
-                                className="min-h-[36px] px-2.5 rounded-lg border border-[#cbd5e1] text-xs font-medium text-[#475569]"
+                                className="min-h-[44px] px-2.5 rounded-lg border border-[#cbd5e1] text-xs font-medium text-[#475569]"
                               >
                                 Cancel
                               </button>
@@ -806,14 +1136,22 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         <div className="flex items-center gap-3 pt-1">
                           <button
                             type="button"
-                            onClick={() =>
-                              setStatusBanner({ text: `Playing ${rec.title} (demo audio player)`, tone: 'info' })
-                            }
-                            className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold flex items-center gap-1.5"
+                            onClick={() => {
+                              const next = playingRecordingId === rec.recording_id ? null : rec.recording_id;
+                              setPlayingRecordingId(next);
+                              setStatusBanner({
+                                text: next ? `Playing ${rec.title} (demo preview)` : `Stopped ${rec.title}`,
+                                tone: 'info',
+                              });
+                            }}
+                            className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold flex items-center gap-1.5"
                           >
-                            <Play className="w-3.5 h-3.5" /> Play
+                            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                            {playingRecordingId === rec.recording_id ? 'Stop Preview' : 'Play'}
                           </button>
-                          <span className="text-xs text-[#475569]">Status: {rec.recording_status}</span>
+                          <span className="text-xs text-[#475569]">
+                            {playingRecordingId === rec.recording_id ? 'Playing preview…' : `Status: ${rec.recording_status}`}
+                          </span>
                         </div>
                       </article>
                     ))}
@@ -829,8 +1167,17 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                     Loading reports…
                   </div>
                 ) : reports.length === 0 ? (
-                  <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] text-sm text-[#475569]">
-                    No reports prepared or submitted yet.
+                  <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <p className="text-sm text-[#475569]">
+                      No reports prepared or submitted yet. Prepare a report from any saved incident in History.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setRecordsTab('history')}
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-[#cbd5e1] text-[#1e3a8a] hover:bg-[#f3f6fa] text-xs font-semibold shrink-0"
+                    >
+                      Review Incident History
+                    </button>
                   </div>
                 ) : (
                   reports.map((rep) => (
@@ -862,14 +1209,14 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                                 setConfirmAction(null);
                                 await handleSubmitReport(rep.incident_id);
                               }}
-                              className="min-h-[36px] px-3 rounded-lg bg-[#1d4ed8] text-white text-xs font-semibold"
+                              className="min-h-[44px] px-3 rounded-lg bg-[#1d4ed8] text-white text-xs font-semibold"
                             >
                               Confirm Submit
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmAction(null)}
-                              className="min-h-[36px] px-2.5 rounded-lg border border-[#cbd5e1] bg-white text-xs font-medium text-[#475569]"
+                              className="min-h-[44px] px-2.5 rounded-lg border border-[#cbd5e1] bg-white text-xs font-medium text-[#475569]"
                             >
                               Cancel
                             </button>
@@ -879,7 +1226,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                             type="button"
                             disabled={busyAction}
                             onClick={() => setConfirmAction({ type: 'report', id: rep.incident_id })}
-                            className="min-h-[40px] px-4 py-1.5 rounded-lg bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold transition"
+                            className="min-h-[44px] px-4 py-1.5 rounded-lg bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold transition"
                           >
                             Submit Official Report (Demo)
                           </button>
@@ -890,6 +1237,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
 
@@ -898,10 +1246,11 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h1 className="text-xl font-bold text-[#0f172a]">Support &amp; Helplines</h1>
-              <div className="grid grid-cols-3 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist">
+              <div className="grid grid-cols-4 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist" aria-label="Support sections">
                 {(
                   [
                     { id: 'helplines', label: 'Helplines' },
+                    { id: 'ai_guide', label: 'AI Guide' },
                     { id: 'messages', label: 'Messages' },
                     { id: 'learn', label: 'Learn' },
                   ] as const
@@ -910,9 +1259,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                     key={sub.id}
                     type="button"
                     role="tab"
+                    id={`support-tab-${sub.id}`}
                     aria-selected={supportTab === sub.id}
+                    aria-controls="support-panel"
+                    tabIndex={supportTab === sub.id ? 0 : -1}
                     onClick={() => setSupportTab(sub.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    onKeyDown={(e) =>
+                      handleSubTabKeyDown(e, 'support', ['helplines', 'ai_guide', 'messages', 'learn'] as const, sub.id, setSupportTab)
+                    }
+                    className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                       supportTab === sub.id ? 'bg-[#0f766e] text-white' : 'text-[#475569] hover:text-[#0f172a]'
                     }`}
                   >
@@ -922,13 +1277,16 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
               </div>
             </div>
 
+            <div id="support-panel" role="tabpanel" aria-labelledby={`support-tab-${supportTab}`} className="space-y-5">
+
             {supportTab === 'helplines' && (
               <div className="space-y-5">
                 <div className="bg-[#fff1f2] border border-[#fecdd3] rounded-2xl p-4 flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-[#be123c] shrink-0 mt-0.5" />
-                  <p className="text-xs text-[#881337] leading-relaxed">
+                  <AlertTriangle className="w-5 h-5 text-[#be123c] shrink-0 mt-0.5" aria-hidden="true" />
+                  <p className="text-xs text-[#be123c] leading-relaxed">
                     <strong>Immediate Danger:</strong> If you are in immediate physical danger in Malaysia, call{' '}
-                    <strong>999</strong> (PDRM Emergency) or <strong>15999</strong> (Talian Kasih 24/7).
+                    <a href="tel:999" className="font-bold underline">999</a> (PDRM Emergency) or{' '}
+                    <a href="tel:15999" className="font-bold underline">15999</a> (Talian Kasih 24/7). All lines below support victims of any gender.
                   </p>
                 </div>
                 {(
@@ -943,34 +1301,48 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                     <section key={group.key} className="space-y-3">
                       <h2 className="text-sm font-bold text-[#0f766e]">{group.title}</h2>
                       <div className="grid md:grid-cols-2 gap-4">
-                        {items.map((res) => (
-                          <article key={res.name} className="bg-white rounded-2xl p-5 border border-[#dbe4f0] space-y-2.5">
-                            <h3 className="font-bold text-[#0f172a]">{res.name}</h3>
-                            <p className="text-xs text-[#334155] leading-relaxed">{res.purpose}</p>
-                            <p className="text-xs text-[#0f172a] tabular-nums">
-                              <strong>Phone:</strong> {res.phone} {res.whatsapp ? `| WhatsApp: ${res.whatsapp}` : ''}
-                            </p>
-                            <p className="text-xs text-[#475569]">
-                              <strong>Hours:</strong> {res.hours}
-                            </p>
-                            <div className="flex gap-2 pt-1">
-                              <a
-                                href={`tel:${res.phone.replace(/\s+/g, '')}`}
-                                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0f766e] hover:bg-[#115e59] text-white text-xs font-semibold flex items-center gap-1.5 transition"
-                              >
-                                <Phone className="w-3.5 h-3.5" /> Call
-                              </a>
-                              <a
-                                href={res.website}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="min-h-[44px] px-4 py-2 rounded-xl border border-[#cbd5e1] hover:bg-[#f3f6fa] text-[#1e3a8a] text-xs font-semibold flex items-center gap-1.5 transition"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" /> Website
-                              </a>
-                            </div>
-                          </article>
-                        ))}
+                        {items.map((res) => {
+                          const waDigits = res.whatsapp ? res.whatsapp.replace(/[^0-9]/g, '') : '';
+                          const waIntl = waDigits.startsWith('0') ? `6${waDigits}` : waDigits;
+                          return (
+                            <article key={res.name} className="bg-white rounded-2xl p-5 border border-[#dbe4f0] space-y-2.5">
+                              <h3 className="font-bold text-[#0f172a]">{res.name}</h3>
+                              <p className="text-xs text-[#334155] leading-relaxed">{res.purpose}</p>
+                              <p className="text-xs text-[#0f172a] tabular-nums">
+                                <strong>Phone:</strong> {res.phone} {res.whatsapp ? `| WhatsApp: ${res.whatsapp}` : ''}
+                              </p>
+                              <p className="text-xs text-[#475569]">
+                                <strong>Hours:</strong> {res.hours}
+                              </p>
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                <a
+                                  href={`tel:${res.phone.replace(/\s+/g, '')}`}
+                                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0f766e] hover:bg-[#115e59] text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                                >
+                                  <Phone className="w-3.5 h-3.5" aria-hidden="true" /> Call
+                                </a>
+                                {waIntl && (
+                                  <a
+                                    href={`https://wa.me/${waIntl}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#f0fdfa] border border-[#99f6e4] hover:bg-[#ccfbf1] text-[#0f766e] text-xs font-semibold flex items-center gap-1.5 transition"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" /> WhatsApp
+                                  </a>
+                                )}
+                                <a
+                                  href={res.website}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#cbd5e1] hover:bg-[#f3f6fa] text-[#1e3a8a] text-xs font-semibold flex items-center gap-1.5 transition"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" /> Website
+                                </a>
+                              </div>
+                            </article>
+                          );
+                        })}
                       </div>
                     </section>
                   );
@@ -988,38 +1360,99 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   No supportive messages available yet.
                 </div>
               ) : (
-                <div className="grid sm:grid-cols-2 gap-4">
-                  {messages.map((m) => (
-                    <article
-                      key={m.message_id}
-                      className="bg-white rounded-2xl p-5 border border-[#dbe4f0] flex justify-between items-start gap-3"
+                <div className="space-y-4">
+                  <div className="flex gap-2" role="group" aria-label="Filter supportive messages">
+                    <button
+                      type="button"
+                      aria-pressed={messageFilter === 'all'}
+                      onClick={() => setMessageFilter('all')}
+                      className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold transition ${
+                        messageFilter === 'all'
+                          ? 'bg-[#0f766e] text-white'
+                          : 'bg-white border border-[#dbe4f0] text-[#475569]'
+                      }`}
                     >
-                      <div>
-                        <span className="text-[11px] uppercase tracking-wider text-[#0f766e] font-semibold">
-                          {m.category}
-                        </span>
-                        <p className="text-sm font-medium text-[#0f172a] mt-1 leading-relaxed">"{m.message_content}"</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSaveMessage(m.message_id)}
-                        aria-label={m.is_saved ? 'Remove saved message' : 'Save supportive message'}
-                        aria-pressed={Boolean(m.is_saved)}
-                        className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition ${
-                          m.is_saved
-                            ? 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
-                            : 'text-[#64748b] hover:bg-[#f3f6fa]'
-                        }`}
-                      >
-                        <Bookmark className="w-4 h-4" />
-                      </button>
-                    </article>
-                  ))}
+                      All ({messages.length})
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={messageFilter === 'saved'}
+                      onClick={() => setMessageFilter('saved')}
+                      className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold transition ${
+                        messageFilter === 'saved'
+                          ? 'bg-[#0f766e] text-white'
+                          : 'bg-white border border-[#dbe4f0] text-[#475569]'
+                      }`}
+                    >
+                      Saved ({messages.filter((m) => m.is_saved).length})
+                    </button>
+                  </div>
+                  {messages.filter((m) => messageFilter === 'all' || m.is_saved).length === 0 ? (
+                    <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] text-sm text-[#475569]">
+                      No saved messages yet. Tap the bookmark icon on any affirmation to save it here.
+                    </div>
+                  ) : (
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      {messages
+                        .filter((m) => messageFilter === 'all' || m.is_saved)
+                        .map((m) => (
+                          <article
+                            key={m.message_id}
+                            className="bg-white rounded-2xl p-5 border border-[#dbe4f0] flex justify-between items-start gap-3"
+                          >
+                            <div>
+                              <span className="text-xs text-[#0f766e] font-semibold">
+                                {m.category}
+                              </span>
+                              <p className="text-sm font-medium text-[#0f172a] mt-1 leading-relaxed">"{m.message_content}"</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSaveMessage(m.message_id)}
+                              aria-label={m.is_saved ? 'Remove saved message' : 'Save supportive message'}
+                              aria-pressed={Boolean(m.is_saved)}
+                              className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition ${
+                                m.is_saved
+                                  ? 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
+                                  : 'text-[#64748b] hover:bg-[#f3f6fa]'
+                              }`}
+                            >
+                              <Bookmark className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </article>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )
+            )}
+
+            {supportTab === 'ai_guide' && (
+              wellbeing ? (
+                <MalaysiaAICoachView
+                  wellbeing={wellbeing}
+                  savedReply={aiReplyState.reply}
+                  savedLastAsked={aiReplyState.lastAsked}
+                  onReplyReceived={(asked, guidance) => setAiReplyState({ lastAsked: asked, reply: guidance })}
+                />
+              ) : (
+                <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] text-sm text-[#475569] flex items-center justify-between gap-3">
+                  <span>{loadFailed ? 'Unable to load Malaysia Support Guide.' : 'Loading Malaysia Support Guide…'}</span>
+                  {loadFailed && (
+                    <button
+                      type="button"
+                      onClick={() => { setLoading(true); loadAll(); }}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#f0fdfa] border border-[#99f6e4] text-[#0f766e] text-xs font-semibold"
+                    >
+                      Retry
+                    </button>
+                  )}
                 </div>
               )
             )}
 
             {supportTab === 'learn' && <UnderstandingAbuseView />}
+            </div>
           </div>
         )}
 
@@ -1028,7 +1461,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h1 className="text-xl font-bold text-[#0f172a]">Safety &amp; Logging</h1>
-              <div className="grid grid-cols-2 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist">
+              <div className="grid grid-cols-2 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist" aria-label="Safety sections">
                 {(
                   [
                     { id: 'monitor', label: 'Monitor & Log' },
@@ -1039,9 +1472,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                     key={sub.id}
                     type="button"
                     role="tab"
+                    id={`safety-tab-${sub.id}`}
                     aria-selected={safetyTab === sub.id}
-                    onClick={() => setSafetyTab(sub.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    aria-controls="safety-panel"
+                    tabIndex={safetyTab === sub.id ? 0 : -1}
+                    onClick={() => switchSafetyTab(sub.id)}
+                    onKeyDown={(e) =>
+                      handleSubTabKeyDown(e, 'safety', ['monitor', 'contacts'] as const, sub.id, switchSafetyTab)
+                    }
+                    className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                       safetyTab === sub.id ? 'bg-[#1d4ed8] text-white' : 'text-[#475569] hover:text-[#0f172a]'
                     }`}
                   >
@@ -1051,14 +1490,39 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
               </div>
             </div>
 
+            <div id="safety-panel" role="tabpanel" aria-labelledby={`safety-tab-${safetyTab}`} className="space-y-5">
             {safetyTab === 'monitor' && (
               <div className="space-y-5">
                 {/* Mode Toggle: Private Incident Journal vs Voice Note Capture */}
-                <div className="grid grid-cols-2 rounded-xl bg-white border border-[#dbe4f0] p-1">
+                <div className="grid grid-cols-2 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist" aria-label="Logging mode">
                   <button
                     type="button"
-                    onClick={() => setLogMode('journal')}
-                    className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold transition ${
+                    role="tab"
+                    id="logmode-tab-journal"
+                    aria-selected={logMode === 'journal'}
+                    aria-controls="logmode-panel"
+                    tabIndex={logMode === 'journal' ? 0 : -1}
+                    onClick={() => {
+                      setVoiceRecording(false);
+                      setVoiceSeconds(0);
+                      setSirenActive(false);
+                      setSirenConfirm(false);
+                      setVoiceResult(null);
+                      setSimResult(null);
+                      setLogMode('journal');
+                    }}
+                    onKeyDown={(e) =>
+                      handleSubTabKeyDown(e, 'logmode', ['journal', 'voice'] as const, logMode, (next) => {
+                        setVoiceRecording(false);
+                        setVoiceSeconds(0);
+                        setSirenActive(false);
+                        setSirenConfirm(false);
+                        setVoiceResult(null);
+                        setSimResult(null);
+                        setLogMode(next);
+                      })
+                    }
+                    className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold transition ${
                       logMode === 'journal' ? 'bg-[#1d4ed8] text-white' : 'text-[#475569] hover:text-[#0f172a]'
                     }`}
                   >
@@ -1066,8 +1530,27 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   </button>
                   <button
                     type="button"
-                    onClick={() => setLogMode('voice')}
-                    className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold transition ${
+                    role="tab"
+                    id="logmode-tab-voice"
+                    aria-selected={logMode === 'voice'}
+                    aria-controls="logmode-panel"
+                    tabIndex={logMode === 'voice' ? 0 : -1}
+                    onClick={() => {
+                      setSimResult(null);
+                      setLogMode('voice');
+                    }}
+                    onKeyDown={(e) =>
+                      handleSubTabKeyDown(e, 'logmode', ['journal', 'voice'] as const, logMode, (next) => {
+                        setVoiceRecording(false);
+                        setVoiceSeconds(0);
+                        setSirenActive(false);
+                        setSirenConfirm(false);
+                        setVoiceResult(null);
+                        setSimResult(null);
+                        setLogMode(next);
+                      })
+                    }
+                    className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold transition ${
                       logMode === 'voice' ? 'bg-[#1d4ed8] text-white' : 'text-[#475569] hover:text-[#0f172a]'
                     }`}
                   >
@@ -1075,17 +1558,20 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   </button>
                 </div>
 
+                <div id="logmode-panel" role="tabpanel" aria-labelledby={`logmode-tab-${logMode}`} className="space-y-5">
+
                 {logMode === 'voice' && (
                   <section className="bg-white rounded-2xl p-5 md:p-6 border border-[#dbe4f0] space-y-4">
                     <div className="space-y-1">
                       <h2 className="text-lg font-bold text-[#0f172a]">Voice Capture &amp; Safety Mode</h2>
                       <p className="text-xs text-[#475569]">
-                        Recording runs only while you explicitly start a session—never in the background.
+                        Recording runs only while you explicitly start a session—never in the background. Simulated in prototype: no live siren audio or external dispatch occurs.
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-3">
                       <button
                         type="button"
+                        aria-pressed={safetyMode === 'silent'}
                         onClick={() => { setSafetyMode('silent'); setSirenActive(false); setSirenConfirm(false); }}
                         className={`min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 border transition ${
                           safetyMode === 'silent'
@@ -1097,6 +1583,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                       </button>
                       <button
                         type="button"
+                        aria-pressed={safetyMode === 'siren' && sirenActive}
                         onClick={() => setSirenConfirm(true)}
                         className={`min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 border transition ${
                           safetyMode === 'siren' && sirenActive
@@ -1115,15 +1602,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         <div className="flex gap-2">
                           <button
                             type="button"
-                            onClick={() => { setSafetyMode('siren'); setSirenActive(true); }}
-                            className="min-h-[40px] px-4 py-1.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
+                            onClick={() => { setSafetyMode('siren'); setSirenActive(true); setSirenConfirm(false); }}
+                            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
                           >
-                            Confirm &amp; Activate Siren (Demo)
+                            Confirm &amp; Activate Siren
                           </button>
                           <button
                             type="button"
                             onClick={() => { setSafetyMode('silent'); setSirenConfirm(false); }}
-                            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#fecdd3] text-[#be123c] text-xs font-semibold"
+                            className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#fecdd3] text-[#be123c] text-xs font-semibold"
                           >
                             Cancel
                           </button>
@@ -1131,17 +1618,31 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                       </div>
                     )}
                     {sirenActive && (
-                      <div className="p-3.5 rounded-xl bg-[#be123c] text-white text-sm font-semibold flex justify-between items-center">
+                      <div role="status" className="p-3.5 rounded-xl bg-[#be123c] text-white text-sm font-semibold flex justify-between items-center">
                         <span>SIREN ACTIVE (Simulated) — Emergency Recording in Progress</span>
                         <button
                           type="button"
-                          onClick={() => setSirenActive(false)}
-                          className="min-h-[36px] px-2 underline text-xs"
+                          onClick={() => { setSirenActive(false); setSirenConfirm(false); setSafetyMode('silent'); }}
+                          className="min-h-[44px] px-3 underline text-xs"
                         >
                           Stop
                         </button>
                       </div>
                     )}
+
+                    <div>
+                      <label htmlFor="voice-optional-note" className="block text-xs font-semibold text-[#334155] mb-1.5">
+                        Optional Written Context
+                      </label>
+                      <textarea
+                        id="voice-optional-note"
+                        rows={2}
+                        value={voiceNoteText}
+                        onChange={(e) => setVoiceNoteText(e.target.value)}
+                        placeholder="Optional note to attach when you save this voice note..."
+                        className="w-full p-3 rounded-xl border border-[#cbd5e1] text-sm text-[#0f172a]"
+                      />
+                    </div>
 
                     <div className="p-4 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
@@ -1163,144 +1664,186 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                           <Mic className="w-4 h-4" /> Start Voice Note
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={handleStopAndSaveVoice}
-                          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#be123c] hover:bg-[#9f1239] text-white text-sm font-semibold shrink-0"
-                        >
-                          {busyAction ? 'Saving…' : 'Stop & Save Voice Note'}
-                        </button>
+                        <div className="flex flex-wrap gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={handleStopAndSaveVoice}
+                            className={`min-h-[44px] px-4 py-2.5 rounded-xl text-white text-sm font-semibold transition ${
+                              safetyMode === 'siren'
+                                ? 'bg-[#be123c] hover:bg-[#9f1239]'
+                                : 'bg-[#1d4ed8] hover:bg-[#1e3a8a]'
+                            }`}
+                          >
+                            {busyAction ? 'Saving…' : 'Stop & Save Voice Note'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => {
+                              setVoiceRecording(false);
+                              setVoiceSeconds(0);
+                              setVoiceNoteText('');
+                            }}
+                            className="min-h-[44px] px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-white text-[#475569] text-sm font-semibold"
+                          >
+                            Discard
+                          </button>
+                        </div>
                       )}
                     </div>
+                    {voiceResult && (
+                      <div aria-live="polite" className="p-4 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-xs space-y-1.5">
+                        <p className="font-bold text-[#1e3a8a]">
+                          Your voice note has been saved privately to your records.
+                        </p>
+                        <p className="text-[#334155]">
+                          Tagged pattern: <span className="font-semibold capitalize">{voiceResult.incident_type}</span>. Review audio transcripts under Records → Audio.
+                        </p>
+                      </div>
+                    )}
                   </section>
                 )}
 
                 {/* Calm Incident Journal Form */}
+                {logMode === 'journal' && (
                 <form onSubmit={handleAnalyze} className="bg-white rounded-2xl p-5 md:p-6 border border-[#dbe4f0] space-y-4">
                   <div className="space-y-1">
-                    <h2 className="text-lg font-bold text-[#0f172a]">
-                      {logMode === 'journal' ? 'Log an Incident Privately' : 'Optional Written Context'}
-                    </h2>
+                    <h2 className="text-lg font-bold text-[#0f172a]">Log an Incident Privately</h2>
                     <p className="text-xs text-[#475569]">
                       Write what happened in your own words. Saved entries stay private to your account.
                     </p>
                   </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="incident-date" className="block text-xs font-semibold text-[#334155] mb-1">
+                        Date
+                      </label>
+                      <input
+                        id="incident-date"
+                        type="date"
+                        value={incidentDate}
+                        onChange={(e) => setIncidentDate(e.target.value)}
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="incident-time" className="block text-xs font-semibold text-[#334155] mb-1">
+                        Time
+                      </label>
+                      <input
+                        id="incident-time"
+                        type="time"
+                        value={incidentTime}
+                        onChange={(e) => setIncidentTime(e.target.value)}
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] bg-white text-sm tabular-nums"
+                      />
+                    </div>
+                  </div>
                   <div>
                     <label htmlFor="incident-transcript" className="sr-only">
-                      Incident description or transcript
+                      Incident description
                     </label>
                     <textarea
                       id="incident-transcript"
-                      rows={logMode === 'journal' ? 4 : 3}
-                      required={logMode === 'journal'}
+                      rows={4}
+                      required
                       value={simTranscript}
                       onChange={(e) => setSimTranscript(e.target.value)}
-                      placeholder={
-                        logMode === 'journal'
-                          ? 'Describe what happened, what was said, or anything you want to remember...'
-                          : 'Optional note to attach when you tap "Stop & Save Voice Note" above...'
-                      }
+                      placeholder="Describe what happened, what was said, or anything you want to remember..."
                       className="w-full p-3.5 rounded-xl border border-[#cbd5e1] text-sm text-[#0f172a]"
                     />
                   </div>
-                  {logMode === 'journal' && (
-                    <button
-                      type="submit"
-                      disabled={busyAction}
-                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition disabled:opacity-60"
-                    >
-                      {busyAction ? 'Saving…' : 'Save Private Entry'}
-                    </button>
-                  )}
+                  <button
+                    type="submit"
+                    disabled={busyAction}
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold transition disabled:opacity-60"
+                  >
+                    {busyAction ? 'Saving…' : 'Save Private Entry'}
+                  </button>
 
                   {simResult && (
-                    <div className="p-4 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-xs space-y-1.5">
+                    <div aria-live="polite" className="p-4 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-xs space-y-1.5">
                       <p className="font-bold text-[#1e3a8a]">
                         Your entry has been saved privately to your records.
                       </p>
-                      <p className="text-[#334155]">{simResult.note}</p>
-                      <p className="text-[11px] text-[#475569] tabular-nums">
-                        Automated classification: {simResult.classification} (Heuristic confidence: {Math.round(simResult.confidence_score * 100)}%)
+                      <p className="text-[#334155]">
+                        Tagged pattern: <span className="font-semibold capitalize">{simResult.incident_type}</span>. You are in control of whether it remains private.
                       </p>
-                      {simResult.indicators.length > 0 && (
-                        <ul className="list-disc list-inside text-[#334155]">
-                          {simResult.indicators.map((ind: any, idx: number) => (
-                            <li key={idx}>{ind.indicator_description}</li>
-                          ))}
-                        </ul>
-                      )}
                     </div>
                   )}
 
-                  {/* Progressive-disclosure Prototype & Evaluator Simulator */}
-                  <details className="pt-3 border-t border-[#e2e8f0]">
-                    <summary className="cursor-pointer text-xs font-semibold text-[#475569] hover:text-[#1e3a8a] py-1">
-                      Demo Scenarios &amp; Detection Simulator (Prototype Controls)
-                    </summary>
-                    <div className="mt-3 space-y-3 p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0]">
-                      <p className="text-[11px] text-[#475569]">
-                        Test the Three-Indicator Rule prototype heuristic (uses IlmuCode ilmu-asr-v4.2 when configured; mocked otherwise).
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSimTranscript('You are so useless and worthless. Nobody wants you, you cannot do anything without me.');
-                            setSimImpact(false);
-                            setSimIntensity(false);
-                          }}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold"
-                        >
-                          Scenario A: Psychological
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSimTranscript('Stop! I will hurt you, you will regret this!');
-                            setSimImpact(true);
-                            setSimIntensity(true);
-                          }}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-[#fecdd3] text-[#be123c] text-xs font-semibold"
-                        >
-                          Scenario B: Physical
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSimTranscript('Hey, turn down the TV! I cannot hear you over the football match!');
-                            setSimImpact(false);
-                            setSimIntensity(true);
-                          }}
-                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-[#cbd5e1] text-[#334155] text-xs font-semibold"
-                        >
-                          Scenario C: False Positive
-                        </button>
+                  {isDemoMode && (
+                    <details className="pt-3 border-t border-[#e2e8f0]">
+                      <summary className="cursor-pointer text-xs font-semibold text-[#475569] hover:text-[#1e3a8a] py-2">
+                        Demo Scenarios &amp; Detection Simulator (?demo=1)
+                      </summary>
+                      <div className="mt-3 space-y-3 p-3.5 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0]">
+                        <p className="text-xs text-[#475569]">
+                          Test the Three-Indicator Rule prototype heuristic (uses IlmuCode ilmu-asr-v4.2 when configured; mocked otherwise).
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSimTranscript('You are so useless and worthless. Nobody wants you, you cannot do anything without me.');
+                              setSimImpact(false);
+                              setSimIntensity(false);
+                            }}
+                            className="min-h-[44px] px-3 py-1.5 rounded-lg bg-white border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold"
+                          >
+                            Scenario A: Psychological
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSimTranscript('Stop! I will hurt you, you will regret this!');
+                              setSimImpact(true);
+                              setSimIntensity(true);
+                            }}
+                            className="min-h-[44px] px-3 py-1.5 rounded-lg bg-white border border-[#fecdd3] text-[#be123c] text-xs font-semibold"
+                          >
+                            Scenario B: Physical
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSimTranscript('Hey, turn down the TV! I cannot hear you over the football match!');
+                              setSimImpact(false);
+                              setSimIntensity(true);
+                            }}
+                            className="min-h-[44px] px-3 py-1.5 rounded-lg bg-white border border-[#cbd5e1] text-[#334155] text-xs font-semibold"
+                          >
+                            Scenario C: Benign Noise
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-4 text-xs text-[#334155]">
+                          <label className="flex items-center gap-2 min-h-[44px]">
+                            <input type="checkbox" checked={simImpact} onChange={(e) => setSimImpact(e.target.checked)} />
+                            Sudden Impact-Like Noise
+                          </label>
+                          <label className="flex items-center gap-2 min-h-[44px]">
+                            <input type="checkbox" checked={simIntensity} onChange={(e) => setSimIntensity(e.target.checked)} />
+                            Vocal Intensity / Screaming Spike
+                          </label>
+                          <label className="flex items-center gap-2 min-h-[44px]">
+                            Threshold:
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              value={simThreshold}
+                              onChange={(e) => setSimThreshold(Number(e.target.value))}
+                              className="w-16 min-h-[44px] px-2.5 py-2 border border-[#cbd5e1] bg-white rounded-lg tabular-nums"
+                            />
+                          </label>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap gap-4 text-xs text-[#334155]">
-                        <label className="flex items-center gap-2 min-h-[36px]">
-                          <input type="checkbox" checked={simImpact} onChange={(e) => setSimImpact(e.target.checked)} />
-                          Sudden Impact-Like Noise
-                        </label>
-                        <label className="flex items-center gap-2 min-h-[36px]">
-                          <input type="checkbox" checked={simIntensity} onChange={(e) => setSimIntensity(e.target.checked)} />
-                          Vocal Intensity / Screaming Spike
-                        </label>
-                        <label className="flex items-center gap-2 min-h-[36px]">
-                          Threshold:
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            value={simThreshold}
-                            onChange={(e) => setSimThreshold(Number(e.target.value))}
-                            className="w-14 px-2 py-1 border border-[#cbd5e1] bg-white rounded-lg tabular-nums"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  </details>
+                    </details>
+                  )}
                 </form>
+                )}
+                </div>
 
                 {/* Secret Unlock Reminder */}
                 <section className="bg-white rounded-2xl p-5 border border-[#dbe4f0] flex items-start gap-3">
@@ -1309,7 +1852,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                     <p className="font-bold text-[#0f172a]">Disguised Entry Reminder</p>
                     <p>
                       From the decoy novel reader, open <strong>Account Settings → Change Reading Password</strong> and enter
-                      your Secret Access Password into the <strong>Current Password</strong> field to return here.
+                      your Account PIN into the <strong>Current Password</strong> field to return here.
                     </p>
                   </div>
                 </section>
@@ -1332,7 +1875,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         placeholder="e.g. Aisyah"
                         value={newContact.contact_name}
                         onChange={(e) => setNewContact({ ...newContact, contact_name: e.target.value })}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
                       />
                     </div>
                     <div>
@@ -1346,7 +1889,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         placeholder="+6012..."
                         value={newContact.phone_number}
                         onChange={(e) => setNewContact({ ...newContact, phone_number: e.target.value })}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
                       />
                     </div>
                     <div>
@@ -1357,7 +1900,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         id="contact-rel"
                         value={newContact.relationship}
                         onChange={(e) => setNewContact({ ...newContact, relationship: e.target.value })}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm bg-white"
+                        className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm bg-white"
                       >
                         <option>Friend</option>
                         <option>Parent</option>
@@ -1368,7 +1911,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                       </select>
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-[#334155] min-h-[36px]">
+                  <label className="flex items-center gap-2 text-xs text-[#334155] min-h-[44px]">
                     <input
                       type="checkbox"
                       checked={newContact.exclude_abuser_linked}
@@ -1385,6 +1928,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   </button>
                 </form>
 
+                {wellbeing && (
+                  <AutoAlertPreferenceCard
+                    enabled={wellbeing.auto_alert_on_zero_hearts}
+                    trustedContactsCount={contacts.filter((c) => c.exclude_abuser_linked === 0).length}
+                    busy={busyAction}
+                    onToggleAutoAlert={handleToggleAutoAlert}
+                  />
+                )}
+
                 {contacts.length === 0 ? (
                   <div className="bg-white rounded-2xl p-6 border border-[#dbe4f0] text-sm text-[#475569]">
                     No trusted contacts added yet. Add someone you trust above to enable simulated alerts.
@@ -1392,52 +1944,63 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                 ) : (
                   <div className="grid sm:grid-cols-2 gap-4">
                     {contacts.map((c) => (
-                      <article key={c.contact_id} className="bg-white rounded-2xl p-4 border border-[#dbe4f0] flex justify-between items-start gap-2">
-                        <div>
-                          <p className="font-bold text-[#0f172a]">{c.contact_name}</p>
-                          <p className="text-xs text-[#475569] tabular-nums">
-                            {c.relationship} • {c.phone_number}
-                          </p>
-                          {c.exclude_abuser_linked === 1 && (
-                            <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-[#fff1f2] border border-[#fecdd3] text-[#be123c] text-[11px] font-medium">
-                              Excluded from alerts
-                            </span>
+                      <article key={c.contact_id} className="bg-white rounded-2xl p-4 border border-[#dbe4f0] space-y-2.5">
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <p className="font-bold text-[#0f172a]">{c.contact_name}</p>
+                            <p className="text-xs text-[#475569] tabular-nums">
+                              {c.relationship} • {c.phone_number}
+                            </p>
+                            {c.exclude_abuser_linked === 1 && (
+                              <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-[#fff1f2] border border-[#fecdd3] text-[#be123c] text-xs font-medium">
+                                Excluded from alerts
+                              </span>
+                            )}
+                          </div>
+                          {confirmDelete?.type === 'contact' && confirmDelete.id === c.contact_id ? (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={handleDeleteConfirmed}
+                                className="min-h-[44px] px-2.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDelete(null)}
+                                className="min-h-[44px] px-2.5 rounded-lg border border-[#cbd5e1] text-xs font-medium text-[#475569]"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete({ type: 'contact', id: c.contact_id })}
+                              aria-label={`Delete contact ${c.contact_name}`}
+                              className="w-11 h-11 -mr-2 -mt-2 rounded-xl text-[#64748b] hover:text-[#be123c] hover:bg-[#fff1f2] flex items-center justify-center shrink-0 transition"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           )}
                         </div>
-                        {confirmDelete?.type === 'contact' && confirmDelete.id === c.contact_id ? (
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={handleDeleteConfirmed}
-                              className="min-h-[36px] px-2.5 rounded-lg bg-[#be123c] text-white text-xs font-semibold"
-                            >
-                              Confirm
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDelete(null)}
-                              className="min-h-[36px] px-2.5 rounded-lg border border-[#cbd5e1] text-xs font-medium text-[#475569]"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelete({ type: 'contact', id: c.contact_id })}
-                            aria-label={`Delete contact ${c.contact_name}`}
-                            className="w-11 h-11 -mr-2 -mt-2 rounded-xl text-[#64748b] hover:text-[#be123c] hover:bg-[#fff1f2] flex items-center justify-center shrink-0 transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => handleToggleContactExclude(c)}
+                          className="min-h-[44px] px-3 py-1.5 rounded-lg border border-[#dbe4f0] hover:bg-[#f3f6fa] text-xs font-semibold text-[#334155] transition"
+                        >
+                          {c.exclude_abuser_linked === 1 ? 'Include in emergency alerts' : 'Exclude from emergency alerts'}
+                        </button>
                       </article>
                     ))}
                   </div>
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
       </main>
@@ -1452,8 +2015,8 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
             key={item.id}
             type="button"
             aria-current={tab === item.id ? 'page' : undefined}
-            onClick={() => setTab(item.id)}
-            className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
+            onClick={() => switchTab(item.id)}
+            className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-xs font-semibold transition ${
               tab === item.id ? 'text-[#1d4ed8]' : 'text-[#475569]'
             }`}
           >
@@ -1465,7 +2028,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           type="button"
           onClick={onQuickExit}
           aria-label="Quick Exit to decoy reader"
-          className="min-h-[56px] flex flex-col items-center justify-center gap-1 text-[11px] font-bold text-[#be123c] bg-[#fff1f2] border-l border-[#fecdd3]"
+          className="min-h-[56px] flex flex-col items-center justify-center gap-1 text-xs font-bold text-[#be123c] bg-[#fff1f2] border-l border-[#fecdd3]"
         >
           <LogOut className="w-5 h-5" />
           <span>Exit</span>

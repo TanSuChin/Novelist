@@ -17,6 +17,8 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
   const [showNotifications, setShowNotifications] = useState(false);
   const [notificationsRead, setNotificationsRead] = useState(false);
   const dialogCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogContainerRef = useRef<HTMLDivElement | null>(null);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -28,6 +30,34 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
       lastFocusedRef.current = null;
     }
   }, [activeNovel, showSettings]);
+
+  useEffect(() => {
+    if (!showNotifications) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
+        setShowNotifications(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showNotifications]);
+
+  const handleDialogKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || !dialogContainerRef.current) return;
+    const focusables = dialogContainerRef.current.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   // Disguised password change form
   const [currentPwd, setCurrentPwd] = useState('');
@@ -70,6 +100,10 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
   const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwdFeedback('');
+    if (newPwd && newPwd !== confirmNewPwd) {
+      setPwdFeedback('New passwords do not match.');
+      return;
+    }
     setPwdSubmitting(true);
     try {
       const res = await apiFetch<{ unlocked: boolean; token?: string; message?: string }>(
@@ -117,12 +151,12 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search novels, authors..."
               aria-label="Search novels and authors"
-              className="w-full pl-10 pr-4 py-2 rounded-full bg-[#f3f6fa] border border-[#dbe4f0] text-sm text-[#0f172a]"
+              className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-full bg-[#f3f6fa] border border-[#dbe4f0] text-sm text-[#0f172a]"
             />
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="relative">
+            <div className="relative" ref={notifContainerRef}>
               <button
                 type="button"
                 onClick={() => {
@@ -181,15 +215,14 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
         </div>
 
         {/* Categories */}
-        <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Book genres">
+        <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Book genres">
           {categories.map((cat) => (
             <button
               key={cat}
               type="button"
-              role="tab"
-              aria-selected={selectedCategory === cat}
+              aria-pressed={selectedCategory === cat}
               onClick={() => setSelectedCategory(cat)}
-              className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === cat
+              className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === cat
                   ? 'bg-[#1e3a8a] text-white'
                   : 'bg-white border border-[#cbd5e1] text-[#334155] hover:bg-[#f3f6fa]'
                 }`}
@@ -232,13 +265,13 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
               <button
                 type="button"
                 onClick={() => { setSearch(''); setSelectedCategory('All'); }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold hover:bg-[#dbeafe] transition"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold hover:bg-[#dbeafe] transition"
               >
                 Clear search &amp; filters
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
               {filteredNovels.map((novel) => (
                 <button
                   key={novel.id}
@@ -260,7 +293,7 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                       aria-hidden="true"
                       className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-black/30"
                     />
-                    <span className="relative z-10 self-end px-2 py-0.5 rounded-full bg-black/45 text-[11px] font-semibold flex items-center gap-1 tabular-nums">
+                    <span className="relative z-10 self-end px-2 py-0.5 rounded-full bg-black/70 text-xs font-semibold flex items-center gap-1 tabular-nums">
                       <Star className="w-3 h-3 fill-current" /> {novel.rating}
                     </span>
                     <p className="relative z-10 font-semibold text-base leading-snug font-reader-serif drop-shadow-xs">
@@ -270,10 +303,10 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                   <div className="p-3 flex-1 flex flex-col justify-between space-y-2.5 w-full">
                     <div>
                       <p className="text-xs font-semibold text-[#1e293b] truncate">{novel.author}</p>
-                      <p className="text-[11px] text-[#475569]">{novel.category}</p>
+                      <p className="text-xs text-[#475569]">{novel.category}</p>
                     </div>
                     <div>
-                      <div className="flex justify-between text-[11px] text-[#475569] mb-1 tabular-nums">
+                      <div className="flex justify-between text-xs text-[#475569] mb-1 tabular-nums">
                         <span>Progress</span>
                         <span>{novel.progress}%</span>
                       </div>
@@ -292,14 +325,16 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
       {/* Novel Reader Modal */}
       {activeNovel && (
         <div
-          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4 overflow-y-auto"
           onClick={() => setActiveNovel(null)}
         >
           <div
+            ref={dialogContainerRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="novel-modal-title"
-            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-lg w-full p-6 space-y-4 shadow-xl"
+            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-xl"
+            onKeyDown={handleDialogKeyDown}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -341,14 +376,16 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
       {/* Account Settings Modal (contains Secret Access Mechanism) */}
       {showSettings && (
         <div
-          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#0f172a]/50 flex items-center justify-center p-4 overflow-y-auto"
           onClick={() => setShowSettings(false)}
         >
           <div
+            ref={dialogContainerRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="settings-modal-title"
-            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-md w-full p-6 space-y-5 shadow-xl"
+            className="bg-white rounded-2xl border border-[#cbd5e1] max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-xl"
+            onKeyDown={handleDialogKeyDown}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -381,9 +418,10 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                   id="decoy-current-pwd"
                   type="password"
                   required
+                  autoComplete="off"
                   value={currentPwd}
                   onChange={(e) => setCurrentPwd(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
                 />
               </div>
               <div>
@@ -393,9 +431,10 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                 <input
                   id="decoy-new-pwd"
                   type="password"
+                  autoComplete="off"
                   value={newPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
                 />
               </div>
               <div>
@@ -405,9 +444,10 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
                 <input
                   id="decoy-confirm-pwd"
                   type="password"
+                  autoComplete="off"
                   value={confirmNewPwd}
                   onChange={(e) => setConfirmNewPwd(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#cbd5e1] text-sm"
                 />
               </div>
               {pwdFeedback && (
@@ -428,14 +468,14 @@ export const DecoyApp: React.FC<DecoyAppProps> = ({ user, onUnlockProtected, onL
               <button
                 type="button"
                 onClick={onLogout}
-                className="min-h-[40px] flex items-center gap-1.5 text-xs text-[#475569] hover:text-[#0f172a] hover:underline font-semibold"
+                className="min-h-[44px] px-2 flex items-center gap-1.5 text-xs text-[#475569] hover:text-[#0f172a] hover:underline font-semibold"
               >
-                <LogOut className="w-3.5 h-3.5" /> Sign Out
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" /> Sign Out
               </button>
               <button
                 type="button"
                 onClick={() => setShowSettings(false)}
-                className="min-h-[40px] px-3 text-xs font-medium text-[#475569] hover:underline"
+                className="min-h-[44px] px-3 text-xs font-medium text-[#475569] hover:underline"
               >
                 Close
               </button>
