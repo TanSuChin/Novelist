@@ -725,6 +725,14 @@ export const MalaysiaAICoachView: React.FC<MalaysiaAICoachViewProps> = ({
               </p>
             )}
             <p>{reply.custom_reply}</p>
+            {(reply as any).ai_available && (
+              <p className="mt-2 text-[11px] text-[#0f766e]/80">
+                Local Agent ({(reply as any).model_used || 'qwen3.5:4b'})
+                {Array.isArray((reply as any).agent_tools_used) && (reply as any).agent_tools_used.length > 0
+                  ? ` • Tools used: ${(reply as any).agent_tools_used.join(', ')}`
+                  : ''}
+              </p>
+            )}
           </div>
         )}
 

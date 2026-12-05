@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { LocalAiReportCard } from './LocalAiReportCard';
 import {
   AlertTriangle,
   Bookmark,
+  Bot,
   ExternalLink,
   FileText,
   Heart,
@@ -17,6 +19,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Watch,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import { MALAYSIA_RESOURCES } from '../data/supportResources';
@@ -30,10 +33,14 @@ import {
   type WellbeingStatus,
 } from './WellbeingWidgets';
 
-type PrimaryTab = 'home' | 'records' | 'support' | 'safety';
+type PrimaryTab = 'home' | 'records' | 'support' | 'safety' | 'band';
 type RecordsSubTab = 'history' | 'trends' | 'recordings' | 'reports';
 type SupportSubTab = 'helplines' | 'ai_guide' | 'messages' | 'learn';
 type SafetySubTab = 'monitor' | 'contacts';
+
+const SafetyBandView = lazy(() =>
+  import('./safety-band/SafetyBandView').then((m) => ({ default: m.SafetyBandView }))
+);
 
 interface ProtectedAppProps {
   user: { user_id: number; name: string; username: string };
@@ -108,6 +115,12 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceNoteText, setVoiceNoteText] = useState('');
+  const [micActive, setMicActive] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const speechRecRef = useRef<any>(null);
   const [playingRecordingId, setPlayingRecordingId] = useState<number | null>(null);
   const [safetyMode, setSafetyMode] = useState<'silent' | 'siren'>('silent');
   const [sirenConfirm, setSirenConfirm] = useState(false);
@@ -418,7 +431,94 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
     switchTab('safety');
   };
 
+  const stopVoiceCapture = () => {
+    try {
+      speechRecRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    speechRecRef.current = null;
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      // ignore
+    }
+    mediaRecorderRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    setMicActive(false);
+  };
+
+  const startVoiceCapture = async () => {
+    setVoiceSeconds(0);
+    setMicError(null);
+    setVoiceRecording(true);
+
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        setMicActive(true);
+        if (typeof MediaRecorder !== 'undefined') {
+          audioChunksRef.current = [];
+          const recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) {
+              audioChunksRef.current.push(ev.data);
+            }
+          };
+          mediaRecorderRef.current = recorder;
+          recorder.start();
+        }
+      } catch {
+        setMicActive(false);
+        setMicError('Microphone permission denied or unavailable; you can still type your note.');
+      }
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = false;
+        rec.lang = 'en-MY';
+        rec.onresult = (event: any) => {
+          let transcriptChunk = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) {
+              transcriptChunk += event.results[i][0].transcript + ' ';
+            }
+          }
+          if (transcriptChunk.trim()) {
+            setVoiceNoteText((prev) => (prev ? `${prev.trim()} ${transcriptChunk.trim()}` : transcriptChunk.trim()));
+          }
+        };
+        rec.onerror = () => {
+          // Keep timer/manual note working even if speech recognition stops
+        };
+        rec.start();
+        speechRecRef.current = rec;
+      } catch {
+        // Ignore if browser blocks SpeechRecognition
+      }
+    }
+  };
+
   const handleStopAndSaveVoice = async () => {
+    // Wait briefly for MediaRecorder to flush final audio chunk before stopping stream
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      await new Promise<void>((resolve) => {
+        recorder.onstop = () => resolve();
+        recorder.stop();
+      });
+    }
+    stopVoiceCapture();
     setVoiceRecording(false);
     setBusyAction(true);
     setStatusBanner(null);
@@ -427,6 +527,22 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
       voiceNoteText.trim() ||
       `Voice note captured in ${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mode (${durationLabel}).`;
     try {
+      // 1. Upload raw .webm audio file to /api/recordings if captured
+      if (audioChunksRef.current.length > 0) {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        audioChunksRef.current = [];
+        if (audioBlob.size > 0) {
+          const formData = new FormData();
+          formData.append('title', `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Voice Note (${durationLabel})`);
+          formData.append('duration', durationLabel);
+          formData.append('notes', `Captured via Web (${safetyMode} mode)`);
+          formData.append('manual_transcript', noteText);
+          formData.append('file', audioBlob, `voice_${Date.now()}.webm`);
+          await apiFetch('/api/recordings', { method: 'POST', body: formData });
+        }
+      }
+
+      // 2. Run Three-Indicator Rule + Local AI analysis
       const res = await apiFetch<any>('/api/detection/analyze', {
         method: 'POST',
         body: JSON.stringify({
@@ -479,10 +595,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
               <button
                 key={item.id}
                 type="button"
-                aria-current={tab === item.id ? 'page' : undefined}
-                onClick={() => switchTab(item.id)}
+                aria-current={tab === item.id && !(item.id === 'support' && supportTab === 'ai_guide') ? 'page' : undefined}
+                onClick={() => {
+                  if (item.id === 'support' && supportTab === 'ai_guide') {
+                    setSupportTab('helplines');
+                  }
+                  switchTab(item.id);
+                }}
                 className={`min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                  tab === item.id
+                  tab === item.id && !(item.id === 'support' && supportTab === 'ai_guide')
                     ? 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
                     : 'text-[#475569] hover:bg-[#f3f6fa] border border-transparent'
                 }`}
@@ -491,6 +612,35 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                 <span>{item.label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              aria-current={tab === 'band' ? 'page' : undefined}
+              onClick={() => switchTab('band')}
+              className={`min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
+                tab === 'band'
+                  ? 'bg-[#0f172a] text-white border border-[#0f172a]'
+                  : 'text-[#475569] hover:bg-[#f3f6fa] border border-transparent'
+              }`}
+            >
+              <Watch className="w-5 h-5 md:w-4 md:h-4" />
+              <span>Safety Band</span>
+            </button>
+            <button
+              type="button"
+              aria-current={tab === 'support' && supportTab === 'ai_guide' ? 'page' : undefined}
+              onClick={() => {
+                setSupportTab('ai_guide');
+                switchTab('support');
+              }}
+              className={`min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition ${
+                tab === 'support' && supportTab === 'ai_guide'
+                  ? 'bg-[#f0fdfa] text-[#0f766e] border border-[#99f6e4]'
+                  : 'text-[#475569] hover:bg-[#f3f6fa] border border-transparent'
+              }`}
+            >
+              <Bot className="w-5 h-5 md:w-4 md:h-4" />
+              <span>AI Guide</span>
+            </button>
           </nav>
         </div>
 
@@ -520,7 +670,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 p-4 md:p-8 max-w-4xl w-full mx-auto space-y-5">
+      <main className={`flex-1 p-4 md:p-8 ${tab === 'band' ? 'max-w-7xl' : 'max-w-4xl'} w-full mx-auto space-y-5`}>
         {statusBanner && (
           <div
             role={statusBanner.tone === 'error' ? 'alert' : 'status'}
@@ -585,6 +735,16 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                   <Mic className="w-4 h-4" /> Voice Note
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => switchTab('band')}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0f172a] hover:bg-[#1e293b] text-white text-xs font-semibold flex items-center justify-between gap-2 transition"
+              >
+                <span className="flex items-center gap-2">
+                  <Watch className="w-4 h-4 text-[#38bdf8]" /> Novelist Safety Band (3D IoT Simulator &amp; Wearable Controls)
+                </span>
+                <span className="text-[#93c5fd]">Open →</span>
+              </button>
             </section>
 
             {/* Talian Kasih 15999 Strip */}
@@ -669,6 +829,8 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                       switchTab('records');
                     }}
                   />
+
+                  <AbuseFrequencyChartCard wellbeing={wellbeing} />
 
                   <DailyCheckinCard
                     recentCheckins={wellbeing.recent_checkins}
@@ -1642,23 +1804,53 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         placeholder="Optional note to attach when you save this voice note..."
                         className="w-full p-3 rounded-xl border border-[#cbd5e1] text-sm text-[#0f172a]"
                       />
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                        <span className="text-[11px] font-medium text-[#64748b]">Demo voice samples:</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVoiceNoteText(
+                              '[00:08] You ni memang useless lah, bodoh! [00:19] Jangan cabar I, nanti aku pukul kau kalau you keluar rumah.'
+                            )
+                          }
+                          className="rounded-lg border border-[#cbd5e1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#334155] hover:bg-[#f8fafc]"
+                        >
+                          Manglish Abuse &amp; Threat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVoiceNoteText(
+                              '[00:05] Haha janganlah marah, I was just joking about the traffic tadi. [00:14] If it rains later, we can just order food.'
+                            )
+                          }
+                          className="rounded-lg border border-[#cbd5e1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#334155] hover:bg-[#f8fafc]"
+                        >
+                          Non-Abusive / Joke
+                        </button>
+                      </div>
                     </div>
 
                     <div className="p-4 rounded-xl bg-[#f3f6fa] border border-[#dbe4f0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
                         <p className="text-sm font-bold text-[#0f172a]">
-                          {voiceRecording ? 'Recording active (simulated)' : 'Ready to capture voice note'}
+                          {voiceRecording
+                            ? micActive
+                              ? 'Recording active (microphone live)'
+                              : 'Recording active (note mode)'
+                            : 'Ready to capture voice note'}
                         </p>
                         <p className="text-xs text-[#475569] tabular-nums">
                           {voiceRecording
                             ? `Elapsed: ${String(Math.floor(voiceSeconds / 60)).padStart(2, '0')}:${String(voiceSeconds % 60).padStart(2, '0')} • ${safetyMode === 'silent' ? 'Silent Mode' : 'Siren Mode'}`
                             : 'Tap Start when safe; stops and saves privately on your command.'}
                         </p>
+                        {micError && <p className="mt-1 text-xs text-amber-700">{micError}</p>}
                       </div>
                       {!voiceRecording ? (
                         <button
                           type="button"
-                          onClick={() => { setVoiceSeconds(0); setVoiceRecording(true); }}
+                          onClick={startVoiceCapture}
                           className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-sm font-semibold flex items-center justify-center gap-2 shrink-0"
                         >
                           <Mic className="w-4 h-4" /> Start Voice Note
@@ -1681,6 +1873,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                             type="button"
                             disabled={busyAction}
                             onClick={() => {
+                              stopVoiceCapture();
                               setVoiceRecording(false);
                               setVoiceSeconds(0);
                               setVoiceNoteText('');
@@ -1700,6 +1893,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         <p className="text-[#334155]">
                           Tagged pattern: <span className="font-semibold capitalize">{voiceResult.incident_type}</span>. Review audio transcripts under Records → Audio.
                         </p>
+                        <LocalAiReportCard report={voiceResult.local_ai_report} />
                       </div>
                     )}
                   </section>
@@ -1770,6 +1964,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                       <p className="text-[#334155]">
                         Tagged pattern: <span className="font-semibold capitalize">{simResult.incident_type}</span>. You are in control of whether it remains private.
                       </p>
+                      <LocalAiReportCard report={simResult.local_ai_report} />
                     </div>
                   )}
 
@@ -2002,6 +2197,23 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
             )}
             </div>
           </div>
+        )}
+
+        {/* 5. SAFETY BAND (Interactive 3D Wearable & IoT Simulator) */}
+        {tab === 'band' && (
+          <Suspense
+            fallback={
+              <div className="bg-white rounded-2xl border border-[#dbe4f0] p-8 text-center text-sm text-[#475569]">
+                Loading 3D Novelist Safety Band workspace…
+              </div>
+            }
+          >
+            <SafetyBandView
+              contacts={contacts}
+              onDataChanged={loadAll}
+              onStatusMessage={setStatusBanner}
+            />
+          </Suspense>
         )}
       </main>
 

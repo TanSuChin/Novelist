@@ -114,6 +114,17 @@ export const DecoyScreen: React.FC<DecoyScreenProps> = ({ user, onUnlockProtecte
         numColumns={2}
         contentContainerStyle={styles.grid}
         columnWrapperStyle={{ gap: 12 }}
+        ListHeaderComponent={
+          <View style={styles.featuredBanner}>
+            <Text style={styles.featuredTitle}>The Silent Promise</Text>
+            <Text style={styles.featuredDesc}>
+              Featured Pick by Clara Vance — Two estranged childhood friends reunite in a coastal town.
+            </Text>
+            <TouchableOpacity style={styles.featuredBtn} onPress={() => setActiveNovel(NOVELS[0])}>
+              <Text style={styles.featuredBtnText}>Continue Reading (68%)</Text>
+            </TouchableOpacity>
+          </View>
+        }
         renderItem={({ item }) => (
           <TouchableOpacity style={styles.novelCard} onPress={() => setActiveNovel(item)}>
             <View style={styles.cover}>
@@ -211,49 +222,54 @@ export const DecoyScreen: React.FC<DecoyScreenProps> = ({ user, onUnlockProtecte
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#faf8f5' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#e7e5e4' },
+  container: { flex: 1, backgroundColor: '#fafaf8' },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#dbe4f0' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  logo: { width: 32, height: 32, borderRadius: 10, backgroundColor: '#d97706', alignItems: 'center', justifyContent: 'center' },
-  brandText: { fontSize: 18, fontWeight: '700', color: '#1c1917' },
-  settingsBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 20, backgroundColor: '#f5f5f4' },
-  userName: { fontSize: 13, fontWeight: '600', color: '#44403c' },
-  searchWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, margin: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: '#fff', borderRadius: 24, borderWidth: 1, borderColor: '#e7e5e4' },
+  logo: { width: 32, height: 32, borderRadius: 10, backgroundColor: '#1e3a8a', alignItems: 'center', justifyContent: 'center' },
+  brandText: { fontSize: 18, fontWeight: '700', color: '#0f172a' },
+  settingsBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 20, backgroundColor: '#f3f6fa' },
+  userName: { fontSize: 13, fontWeight: '600', color: '#334155' },
+  searchWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, margin: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: '#fff', borderRadius: 24, borderWidth: 1, borderColor: '#cbd5e1' },
   searchInput: { flex: 1, fontSize: 14 },
   catRow: { paddingHorizontal: 16, paddingVertical: 8, gap: 8 },
-  catPill: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e7e5e4', height: 32, justifyContent: 'center' },
-  catPillActive: { backgroundColor: '#d97706', borderColor: '#d97706' },
-  catText: { fontSize: 12, fontWeight: '600', color: '#57534e' },
+  catPill: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, backgroundColor: '#fff', borderWidth: 1, borderColor: '#cbd5e1', height: 32, justifyContent: 'center' },
+  catPillActive: { backgroundColor: '#1e3a8a', borderColor: '#1e3a8a' },
+  catText: { fontSize: 12, fontWeight: '600', color: '#334155' },
   catTextActive: { color: '#fff' },
   grid: { padding: 16, gap: 12 },
-  novelCard: { flex: 1, backgroundColor: '#fff', borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#e7e5e4' },
-  cover: { height: 170, position: 'relative', backgroundColor: '#f5f5f4' },
+  featuredBanner: { backgroundColor: '#1e3a8a', borderRadius: 18, padding: 18, gap: 8, marginBottom: 4 },
+  featuredTitle: { fontSize: 20, fontWeight: '700', color: '#ffffff' },
+  featuredDesc: { fontSize: 12, color: '#dbeafe', lineHeight: 18 },
+  featuredBtn: { backgroundColor: '#ffffff', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 14, alignSelf: 'flex-start', marginTop: 4 },
+  featuredBtnText: { color: '#1e3a8a', fontSize: 12, fontWeight: '700' },
+  novelCard: { flex: 1, backgroundColor: '#fff', borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#dbe4f0' },
+  cover: { height: 170, position: 'relative', backgroundColor: '#f3f6fa' },
   coverImage: { width: '100%', height: '100%' },
-  ratingBadge: { position: 'absolute', top: 8, right: 8, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 },
+  ratingBadge: { position: 'absolute', top: 8, right: 8, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(15,23,42,0.72)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 },
   ratingText: { color: '#fff', fontSize: 10, fontWeight: '700' },
   coverTitle: { color: '#fff', fontWeight: '700', fontSize: 14 },
   cardBody: { padding: 10, gap: 4 },
-  author: { fontSize: 12, fontWeight: '600', color: '#292524' },
-  catLabel: { fontSize: 11, color: '#78716c' },
-  progressTrack: { height: 5, backgroundColor: '#f5f5f4', borderRadius: 4, overflow: 'hidden', marginTop: 4 },
-  progressFill: { height: '100%', backgroundColor: '#d97706' },
-  progressText: { fontSize: 10, color: '#78716c' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 },
+  author: { fontSize: 12, fontWeight: '600', color: '#1e293b' },
+  catLabel: { fontSize: 11, color: '#475569' },
+  progressTrack: { height: 5, backgroundColor: '#e2e8f0', borderRadius: 4, overflow: 'hidden', marginTop: 4 },
+  progressFill: { height: '100%', backgroundColor: '#1d4ed8' },
+  progressText: { fontSize: 10, color: '#475569' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'center', padding: 20 },
   modalCard: { backgroundColor: '#fff', borderRadius: 20, padding: 20, gap: 10 },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  modalTitle: { fontSize: 18, fontWeight: '700', color: '#1c1917' },
-  modalMeta: { fontSize: 12, color: '#78716c' },
-  modalDesc: { fontSize: 14, color: '#44403c', lineHeight: 20 },
-  excerptBox: { backgroundColor: '#faf8f5', padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#e7e5e4' },
-  excerptText: { fontSize: 13, fontStyle: 'italic', color: '#292524', lineHeight: 20 },
-  closeBtn: { backgroundColor: '#d97706', borderRadius: 12, paddingVertical: 12, alignItems: 'center', marginTop: 4 },
+  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0f172a' },
+  modalMeta: { fontSize: 12, color: '#475569' },
+  modalDesc: { fontSize: 14, color: '#334155', lineHeight: 20 },
+  excerptBox: { backgroundColor: '#fafaf8', padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#dbe4f0' },
+  excerptText: { fontSize: 13, fontStyle: 'italic', color: '#0f172a', lineHeight: 20 },
+  closeBtn: { backgroundColor: '#1d4ed8', borderRadius: 12, paddingVertical: 12, alignItems: 'center', marginTop: 4 },
   closeBtnText: { color: '#fff', fontWeight: '600', fontSize: 14 },
-  profileBox: { backgroundColor: '#f5f5f4', padding: 12, borderRadius: 12 },
-  profileName: { fontSize: 14, fontWeight: '700', color: '#1c1917' },
-  profileUser: { fontSize: 12, color: '#78716c' },
-  sectionTitle: { fontSize: 14, fontWeight: '700', color: '#1c1917', marginTop: 4 },
-  input: { borderWidth: 1, borderColor: '#e7e5e4', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
-  feedback: { fontSize: 12, color: '#57534e', backgroundColor: '#f5f5f4', padding: 10, borderRadius: 8 },
+  profileBox: { backgroundColor: '#f3f6fa', padding: 12, borderRadius: 12 },
+  profileName: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
+  profileUser: { fontSize: 12, color: '#475569' },
+  sectionTitle: { fontSize: 14, fontWeight: '700', color: '#0f172a', marginTop: 4 },
+  input: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
+  feedback: { fontSize: 12, color: '#334155', backgroundColor: '#f3f6fa', padding: 10, borderRadius: 8 },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 8 },
-  logoutText: { color: '#e11d48', fontSize: 13, fontWeight: '600' },
+  logoutText: { color: '#be123c', fontSize: 13, fontWeight: '600' },
 });

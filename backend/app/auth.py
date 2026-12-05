@@ -81,3 +81,15 @@ def get_current_user(
             detail="Invalid or expired session",
         )
     return payload
+
+
+def require_protected_user(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    """FastAPI dependency enforcing that the user has unlocked the Protected Space."""
+    if not current_user.get("protected"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Protected space unlock required",
+        )
+    return current_user

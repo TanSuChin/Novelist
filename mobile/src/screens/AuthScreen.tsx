@@ -86,7 +86,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         <ScrollView contentContainerStyle={styles.scroll}>
           <View style={styles.card}>
             <View style={styles.row}>
-              <ShieldCheck size={28} color="#7e22ce" />
+              <ShieldCheck size={28} color="#1e3a8a" />
               <Text style={styles.title}>Welcome, {tutorialUser.name}</Text>
             </View>
             <Text style={styles.body}>
@@ -171,8 +171,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 <TextInput style={styles.input} placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry />
                 <TextInput style={styles.input} placeholder="Confirm Password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry />
                 <TextInput
-                  style={[styles.input, { borderColor: '#d8b4fe', backgroundColor: '#faf5ff' }]}
-                  placeholder="Secret Access Password (4+ chars)"
+                  style={[styles.input, { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }]}
+                  placeholder="Account PIN (4+ chars, different from password)"
                   value={secretPassword}
                   onChangeText={setSecretPassword}
                   secureTextEntry
@@ -190,30 +190,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#faf8f5' },
+  container: { flex: 1, backgroundColor: '#fafaf8' },
   scroll: { flexGrow: 1, justifyContent: 'center', padding: 20 },
-  card: { backgroundColor: '#ffffff', borderRadius: 20, padding: 24, borderWidth: 1, borderColor: '#e7e5e4' },
+  card: { backgroundColor: '#ffffff', borderRadius: 20, padding: 24, borderWidth: 1, borderColor: '#dbe4f0' },
   brand: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginBottom: 6 },
-  logoBox: { width: 40, height: 40, borderRadius: 12, backgroundColor: '#d97706', alignItems: 'center', justifyContent: 'center' },
-  brandTitle: { fontSize: 24, fontWeight: '700', color: '#1c1917' },
-  subtitle: { textAlign: 'center', fontSize: 13, color: '#78716c', marginBottom: 20 },
-  tabs: { flexDirection: 'row', backgroundColor: '#f5f5f4', borderRadius: 12, padding: 4, marginBottom: 16 },
+  logoBox: { width: 40, height: 40, borderRadius: 12, backgroundColor: '#1e3a8a', alignItems: 'center', justifyContent: 'center' },
+  brandTitle: { fontSize: 24, fontWeight: '700', color: '#0f172a' },
+  subtitle: { textAlign: 'center', fontSize: 13, color: '#475569', marginBottom: 20 },
+  tabs: { flexDirection: 'row', backgroundColor: '#f3f6fa', borderRadius: 12, padding: 4, marginBottom: 16 },
   tab: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 8 },
   tabActive: { backgroundColor: '#ffffff' },
-  tabText: { fontSize: 13, fontWeight: '600', color: '#78716c' },
-  tabTextActive: { color: '#1c1917' },
+  tabText: { fontSize: 13, fontWeight: '600', color: '#475569' },
+  tabTextActive: { color: '#0f172a' },
   form: { gap: 12 },
-  input: { borderWidth: 1, borderColor: '#e7e5e4', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, backgroundColor: '#fff' },
-  amberBtn: { backgroundColor: '#d97706', borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 4 },
-  purpleBtn: { backgroundColor: '#9333ea', borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 12 },
+  input: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, backgroundColor: '#fff' },
+  amberBtn: { backgroundColor: '#1d4ed8', borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 4 },
+  purpleBtn: { backgroundColor: '#1d4ed8', borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 12 },
   btnText: { color: '#ffffff', fontWeight: '600', fontSize: 14 },
-  demoBtn: { borderWidth: 1, borderColor: '#e7e5e4', borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
-  demoBtnText: { color: '#57534e', fontSize: 12, fontWeight: '500' },
+  demoBtn: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
+  demoBtnText: { color: '#1e3a8a', fontSize: 12, fontWeight: '600' },
   errorText: { color: '#be123c', backgroundColor: '#fff1f2', padding: 10, borderRadius: 10, fontSize: 13, marginBottom: 10 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
-  title: { fontSize: 20, fontWeight: '700', color: '#1c1917' },
-  body: { fontSize: 14, color: '#57534e', lineHeight: 20, marginBottom: 12 },
-  guideBox: { backgroundColor: '#faf5ff', borderRadius: 12, padding: 14, gap: 6, borderWidth: 1, borderColor: '#f3e8ff' },
-  guideTitle: { fontWeight: '700', color: '#581c87', fontSize: 13, marginBottom: 4 },
-  guideText: { fontSize: 13, color: '#3f3f46' },
+  title: { fontSize: 20, fontWeight: '700', color: '#0f172a' },
+  body: { fontSize: 14, color: '#475569', lineHeight: 20, marginBottom: 12 },
+  guideBox: { backgroundColor: '#f3f6fa', borderRadius: 12, padding: 14, gap: 6, borderWidth: 1, borderColor: '#dbe4f0' },
+  guideTitle: { fontWeight: '700', color: '#1e3a8a', fontSize: 13, marginBottom: 4 },
+  guideText: { fontSize: 13, color: '#334155' },
 });

@@ -1,3 +1,4 @@
+import json
 import os
 import secrets
 from datetime import datetime
@@ -7,11 +8,20 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, sta
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from .auth import create_access_token, get_current_user, hash_password, verify_password
+from .auth import (
+    create_access_token,
+    get_current_user,
+    hash_password,
+    require_protected_user,
+    verify_password,
+)
 from .database import AUDIO_DIR, get_db, init_db
 from .detection import TranscriptionService, analyze_audio_and_text
+from .iot import router as iot_router
+from .local_ai import LocalQwenAnalyzer
 
 app = FastAPI(title="Novelist API", version="1.0.0")
+app.include_router(iot_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -22,6 +32,7 @@ app.add_middleware(
 )
 
 transcription_service = TranscriptionService()
+local_ai_analyzer = LocalQwenAnalyzer()
 
 
 @app.on_event("startup")
@@ -71,12 +82,23 @@ class IncidentUpdate(BaseModel):
 class AnalyzeRequest(BaseModel):
     title: str = "Active Safety Session"
     transcript: str
+    context: Optional[str] = None
+    use_local_ai: bool = True
     has_impact_sound: bool = False
     has_vocal_intensity_spike: bool = False
     threshold: int = Field(default=3, ge=1, le=5)
     mode: str = "silent"
     incident_date: Optional[str] = None
     incident_time: Optional[str] = None
+
+
+class LocalAIAnalyzeRequest(BaseModel):
+    transcript: str
+    context: Optional[str] = None
+    language_hint: Optional[str] = None
+    recording_id: Optional[int] = None
+    incident_id: Optional[int] = None
+    save_report: bool = True
 
 
 class ContactCreate(BaseModel):
@@ -231,7 +253,7 @@ def unlock_protected(req: UnlockRequest, current_user: dict = Depends(get_curren
 
 
 @app.get("/api/dashboard/summary")
-def dashboard_summary(current_user: dict = Depends(get_current_user)):
+def dashboard_summary(current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -275,7 +297,7 @@ def dashboard_summary(current_user: dict = Depends(get_current_user)):
 
 
 @app.get("/api/incidents")
-def list_incidents(incident_type: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+def list_incidents(incident_type: Optional[str] = None, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -305,7 +327,7 @@ def list_incidents(incident_type: Optional[str] = None, current_user: dict = Dep
 
 
 @app.post("/api/incidents", status_code=status.HTTP_201_CREATED)
-def create_incident(req: IncidentCreate, current_user: dict = Depends(get_current_user)):
+def create_incident(req: IncidentCreate, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     now = datetime.now()
     inc_date = req.incident_date or now.strftime("%Y-%m-%d")
@@ -313,7 +335,7 @@ def create_incident(req: IncidentCreate, current_user: dict = Depends(get_curren
     conn = get_db()
     try:
         cur = conn.cursor()
-        conn.execute(
+        cur.execute(
             """
             INSERT INTO incidents (user_id, incident_type, description, notes, detected_phrases,
                                    incident_date, incident_time, severity, detection_confidence, reporting_status)
@@ -330,7 +352,7 @@ def create_incident(req: IncidentCreate, current_user: dict = Depends(get_curren
 
 
 @app.patch("/api/incidents/{incident_id}")
-def update_incident(incident_id: int, req: IncidentUpdate, current_user: dict = Depends(get_current_user)):
+def update_incident(incident_id: int, req: IncidentUpdate, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -354,7 +376,7 @@ def update_incident(incident_id: int, req: IncidentUpdate, current_user: dict = 
 
 
 @app.delete("/api/incidents/{incident_id}")
-def delete_incident(incident_id: int, current_user: dict = Depends(get_current_user)):
+def delete_incident(incident_id: int, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -371,7 +393,7 @@ def delete_incident(incident_id: int, current_user: dict = Depends(get_current_u
 
 
 @app.get("/api/recordings")
-def list_recordings(current_user: dict = Depends(get_current_user)):
+def list_recordings(current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -397,7 +419,7 @@ async def upload_recording(
     notes: str = Form(""),
     manual_transcript: str = Form(""),
     file: Optional[UploadFile] = File(None),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_protected_user),
 ):
     uid = current_user["sub"]
     now = datetime.now()
@@ -426,7 +448,7 @@ async def upload_recording(
 
 
 @app.delete("/api/recordings/{recording_id}")
-def delete_recording(recording_id: int, current_user: dict = Depends(get_current_user)):
+def delete_recording(recording_id: int, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -450,7 +472,7 @@ def delete_recording(recording_id: int, current_user: dict = Depends(get_current
 
 
 @app.post("/api/detection/analyze")
-def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(get_current_user)):
+def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     stt = transcription_service.transcribe("live_session.wav", req.transcript)
     analysis = analyze_audio_and_text(
@@ -535,6 +557,12 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(get_curren
             "hearts_remaining": None,
         }
 
+    local_ai_report = (
+        local_ai_analyzer.analyze_transcript(stt["text"], context=req.context)
+        if req.use_local_ai
+        else None
+    )
+
     return {
         "classification": analysis.classification,
         "incident_type": analysis.incident_type,
@@ -551,16 +579,111 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(get_curren
         ],
         "created_incident_id": created_incident_id,
         "transcription": stt,
+        "local_ai_report": local_ai_report,
         "note": analysis.note,
         **transition,
     }
+
+
+# --- Local AI (Qwen3-4B via Ollama) ---
+
+
+@app.get("/api/ai/status")
+def get_local_ai_status(current_user: dict = Depends(require_protected_user)):
+    return local_ai_analyzer.check_status()
+
+
+@app.post("/api/ai/analyze")
+def analyze_with_local_ai(req: LocalAIAnalyzeRequest, current_user: dict = Depends(require_protected_user)):
+    uid = current_user["sub"]
+    report = local_ai_analyzer.analyze_transcript(
+        transcript=req.transcript,
+        context=req.context,
+        language_hint=req.language_hint,
+    )
+
+    analysis_id = None
+    if req.save_report:
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO ai_analyses (
+                    user_id, incident_id, recording_id, model_used, ai_available,
+                    overall_summary, findings_json, transcript, context
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    req.incident_id,
+                    req.recording_id,
+                    report["model_used"],
+                    1 if report["ai_available"] else 0,
+                    report["overall_summary"],
+                    json.dumps(report["findings"]),
+                    req.transcript,
+                    req.context,
+                ),
+            )
+            analysis_id = cur.lastrowid
+            conn.commit()
+        finally:
+            conn.close()
+
+    return {"analysis_id": analysis_id, **report}
+
+
+@app.get("/api/ai/reports")
+def list_local_ai_reports(current_user: dict = Depends(require_protected_user)):
+    uid = current_user["sub"]
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            """
+            SELECT analysis_id, incident_id, recording_id, model_used, ai_available,
+                   overall_summary, findings_json, transcript, context, created_at
+            FROM ai_analyses
+            WHERE user_id = ?
+            ORDER BY analysis_id DESC
+            LIMIT 25
+            """,
+            (uid,),
+        ).fetchall()
+        results = []
+        for r in rows:
+            findings = json.loads(r["findings_json"]) if r["findings_json"] else []
+            results.append(
+                {
+                    "analysis_id": r["analysis_id"],
+                    "incident_id": r["incident_id"],
+                    "recording_id": r["recording_id"],
+                    "model_used": r["model_used"],
+                    "ai_available": bool(r["ai_available"]),
+                    "overall_summary": r["overall_summary"],
+                    "findings": findings,
+                    "potential_verbal_abuse": [
+                        f for f in findings if f.get("detection_category") == "verbal_abuse"
+                    ],
+                    "potential_threats_and_intimidation": [
+                        f for f in findings if f.get("detection_category") == "threats_and_intimidation"
+                    ],
+                    "transcript": r["transcript"],
+                    "context": r["context"],
+                    "created_at": r["created_at"],
+                }
+            )
+        return results
+    finally:
+        conn.close()
 
 
 # --- Reports ---
 
 
 @app.get("/api/reports")
-def list_reports(current_user: dict = Depends(get_current_user)):
+def list_reports(current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -582,7 +705,7 @@ def list_reports(current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/reports/{incident_id}/submit")
-def submit_report(incident_id: int, current_user: dict = Depends(get_current_user)):
+def submit_report(incident_id: int, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -623,7 +746,7 @@ def submit_report(incident_id: int, current_user: dict = Depends(get_current_use
 
 
 @app.get("/api/contacts")
-def list_contacts(current_user: dict = Depends(get_current_user)):
+def list_contacts(current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -636,7 +759,7 @@ def list_contacts(current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/contacts", status_code=status.HTTP_201_CREATED)
-def create_contact(req: ContactCreate, current_user: dict = Depends(get_current_user)):
+def create_contact(req: ContactCreate, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -664,7 +787,7 @@ def create_contact(req: ContactCreate, current_user: dict = Depends(get_current_
 
 
 @app.patch("/api/contacts/{contact_id}")
-def update_contact(contact_id: int, req: ContactUpdate, current_user: dict = Depends(get_current_user)):
+def update_contact(contact_id: int, req: ContactUpdate, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -695,7 +818,7 @@ def update_contact(contact_id: int, req: ContactUpdate, current_user: dict = Dep
 
 
 @app.delete("/api/contacts/{contact_id}")
-def delete_contact(contact_id: int, current_user: dict = Depends(get_current_user)):
+def delete_contact(contact_id: int, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -709,10 +832,16 @@ def delete_contact(contact_id: int, current_user: dict = Depends(get_current_use
 
 
 @app.post("/api/contacts/notify-emergency")
-def notify_emergency(incident_id: int, current_user: dict = Depends(get_current_user)):
+def notify_emergency(incident_id: int, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
+        inc = conn.execute(
+            "SELECT incident_id FROM incidents WHERE incident_id = ? AND user_id = ?",
+            (incident_id, uid),
+        ).fetchone()
+        if not inc:
+            raise HTTPException(status_code=404, detail="Incident not found")
         contacts = conn.execute(
             "SELECT * FROM trusted_contacts WHERE user_id = ? AND exclude_abuser_linked = 0", (uid,)
         ).fetchall()
@@ -733,7 +862,7 @@ def notify_emergency(incident_id: int, current_user: dict = Depends(get_current_
 
 
 @app.get("/api/supportive-messages")
-def list_supportive_messages(current_user: dict = Depends(get_current_user)):
+def list_supportive_messages(current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -753,7 +882,7 @@ def list_supportive_messages(current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/supportive-messages/{message_id}/toggle-save")
-def toggle_save_message(message_id: int, current_user: dict = Depends(get_current_user)):
+def toggle_save_message(message_id: int, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -1106,7 +1235,7 @@ def _evaluate_heart_transition(conn, uid: int, latest_incident_id: Optional[int]
 
 
 @app.get("/api/wellbeing/status")
-def get_wellbeing_status(current_user: dict = Depends(get_current_user)):
+def get_wellbeing_status(current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -1118,7 +1247,7 @@ def get_wellbeing_status(current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/wellbeing/checkin", status_code=status.HTTP_201_CREATED)
-def submit_daily_checkin(req: DailyCheckinRequest, current_user: dict = Depends(get_current_user)):
+def submit_daily_checkin(req: DailyCheckinRequest, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     c_date = req.checkin_date or datetime.now().strftime("%Y-%m-%d")
     conn = get_db()
@@ -1140,7 +1269,7 @@ def submit_daily_checkin(req: DailyCheckinRequest, current_user: dict = Depends(
 
 
 @app.patch("/api/wellbeing/settings")
-def update_wellbeing_settings(req: WellbeingSettingsUpdate, current_user: dict = Depends(get_current_user)):
+def update_wellbeing_settings(req: WellbeingSettingsUpdate, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -1161,7 +1290,7 @@ def update_wellbeing_settings(req: WellbeingSettingsUpdate, current_user: dict =
 
 
 @app.post("/api/wellbeing/ai-coach")
-def ask_ai_coach(req: AICoachRequest, current_user: dict = Depends(get_current_user)):
+def ask_ai_coach(req: AICoachRequest, current_user: dict = Depends(require_protected_user)):
     uid = current_user["sub"]
     conn = get_db()
     try:
@@ -1178,6 +1307,74 @@ def ask_ai_coach(req: AICoachRequest, current_user: dict = Depends(get_current_u
             recent_moods=moods,
             question=req.question,
         )
+        def _tool_wellbeing_summary():
+            return {
+                "hearts_remaining": f"{state['hearts_remaining']}/5",
+                "emotional_abuse_incidents": b["emotional_count"],
+                "physical_abuse_incidents": b["physical_count"],
+                "private_unreported_incidents": b["private_unreported_count"],
+                "latest_stress_percent": b["latest_stress"],
+                "average_stress_percent": b["avg_stress"],
+                "recent_moods": moods,
+            }
+
+        def _tool_recent_incidents(limit: int = 3):
+            safe_limit = max(1, min(5, int(limit)))
+            rows = conn.execute(
+                """
+                SELECT incident_date, incident_time, incident_type, severity, description, detected_phrases
+                FROM incidents
+                WHERE user_id = ?
+                ORDER BY incident_id DESC
+                LIMIT ?
+                """,
+                (uid, safe_limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        def _tool_trusted_contacts():
+            rows = conn.execute(
+                """
+                SELECT contact_name, relationship, phone_number
+                FROM trusted_contacts
+                WHERE user_id = ? AND exclude_abuser_linked = 0
+                """,
+                (uid,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        def _tool_malaysia_helplines(category: str = "all"):
+            helplines = [
+                {"name": "PDRM Emergency", "number": "999", "category": "emergency", "hours": "24/7"},
+                {"name": "Talian Kasih (KPWKM)", "number": "15999", "category": "emergency", "hours": "24/7 free"},
+                {"name": "WAO Hotline / TINA WhatsApp", "number": "+603-3000 8858 / +6018-988 8058", "category": "shelter", "hours": "24/7"},
+                {"name": "MOH HEAL Line", "number": "15555", "category": "emotional", "hours": "8 AM - 12 AM"},
+                {"name": "Befrienders Malaysia", "number": "+603-7627 2929", "category": "emotional", "hours": "24/7"},
+            ]
+            if category and category != "all":
+                return [h for h in helplines if h["category"] == category] or helplines
+            return helplines
+
+        agent_result = local_ai_analyzer.run_support_agent(
+            question=req.question or "",
+            tool_handlers={
+                "get_wellbeing_summary": _tool_wellbeing_summary,
+                "get_recent_incidents": _tool_recent_incidents,
+                "get_trusted_contacts": _tool_trusted_contacts,
+                "get_malaysia_helplines": _tool_malaysia_helplines,
+            },
+        )
+        if agent_result and agent_result.get("answer"):
+            guidance["custom_reply"] = agent_result["answer"]
+            guidance["answer"] = agent_result["answer"]
+            if agent_result.get("action_steps"):
+                guidance["action_steps"] = agent_result["action_steps"]
+            guidance["ai_available"] = True
+            guidance["model_used"] = agent_result["model_used"]
+            guidance["agent_tools_used"] = agent_result.get("tools_used", [])
+        else:
+            guidance["ai_available"] = False
+            guidance["agent_tools_used"] = []
         return guidance
     finally:
         conn.close()

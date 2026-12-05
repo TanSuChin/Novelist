@@ -48,7 +48,16 @@ class TranscriptionService:
                 "text": manual_transcript.strip(),
                 "is_mock": not bool(self.api_key),
             }
-        # In absence of live ILMU_API_KEY, return a realistic mock transcript
+        # Local Whisper / faster-whisper integration point:
+        # When `faster_whisper` is installed locally, audio files can be transcribed
+        # completely offline here without sending audio to external APIs.
+        # Example:
+        #   from faster_whisper import WhisperModel
+        #   model = WhisperModel("small", device="cpu", compute_type="int8")
+        #   segments, _ = model.transcribe(file_path)
+        #   return {"model": "faster-whisper", "language": "auto", "text": " ".join(s.text for s in segments), "is_mock": False}
+
+        # In absence of live ILMU_API_KEY or local Whisper, return a realistic mock transcript
         return {
             "model": self.mode,
             "language": "en/ms",

@@ -146,6 +146,71 @@ def init_db() -> None:
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS ai_analyses (
+            analysis_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            incident_id INTEGER,
+            recording_id INTEGER,
+            model_used TEXT NOT NULL,
+            ai_available INTEGER NOT NULL DEFAULT 1,
+            overall_summary TEXT NOT NULL,
+            findings_json TEXT NOT NULL,
+            transcript TEXT NOT NULL,
+            context TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+            FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE SET NULL,
+            FOREIGN KEY (recording_id) REFERENCES audio_recordings(recording_id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS iot_devices (
+            device_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            device_identifier TEXT UNIQUE NOT NULL,
+            device_name TEXT NOT NULL DEFAULT 'Novelist Safety Band',
+            firmware_version TEXT NOT NULL DEFAULT '1.2.0',
+            mode TEXT NOT NULL DEFAULT 'simulation' CHECK(mode IN ('simulation', 'real')),
+            monitoring_enabled INTEGER NOT NULL DEFAULT 1,
+            fall_detection_enabled INTEGER NOT NULL DEFAULT 1,
+            fall_countdown_seconds INTEGER NOT NULL DEFAULT 20,
+            real_alerts_consented INTEGER NOT NULL DEFAULT 0,
+            paired_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS iot_device_status (
+            device_id INTEGER PRIMARY KEY,
+            connection_status TEXT NOT NULL DEFAULT 'connected' CHECK(connection_status IN ('connected', 'disconnected', 'reconnecting')),
+            ble_rssi INTEGER NOT NULL DEFAULT -58,
+            battery_percent INTEGER NOT NULL DEFAULT 88 CHECK(battery_percent BETWEEN 0 AND 100),
+            is_charging INTEGER NOT NULL DEFAULT 0,
+            recording_state TEXT NOT NULL DEFAULT 'idle' CHECK(recording_state IN ('idle', 'recording', 'saved', 'failed')),
+            sos_state TEXT NOT NULL DEFAULT 'inactive' CHECK(sos_state IN ('inactive', 'countdown', 'pending', 'awaiting_confirmation', 'sending', 'sent', 'failed', 'cancelled')),
+            fall_state TEXT NOT NULL DEFAULT 'monitoring' CHECK(fall_state IN ('monitoring', 'possible_fall', 'cancelled', 'alert_triggered')),
+            last_sync_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (device_id) REFERENCES iot_devices(device_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS iot_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            source_mode TEXT NOT NULL DEFAULT 'simulation' CHECK(source_mode IN ('simulation', 'real')),
+            status TEXT NOT NULL DEFAULT 'pending',
+            delivery_status TEXT NOT NULL DEFAULT 'pending',
+            summary TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            incident_id INTEGER,
+            recording_id INTEGER,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (device_id) REFERENCES iot_devices(device_id) ON DELETE CASCADE,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+            FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE SET NULL,
+            FOREIGN KEY (recording_id) REFERENCES audio_recordings(recording_id) ON DELETE SET NULL
+        );
         """
     )
 
