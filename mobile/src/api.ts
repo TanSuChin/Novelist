@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 // Default Android emulator localhost is 10.0.2.2; override via EXPO_PUBLIC_API_URL for physical devices.
@@ -74,25 +75,95 @@ export async function syncOfflineIncidents(): Promise<number> {
   return synced;
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
+  const { timeoutMs = 25000, ...fetchOptions } = options;
   const token = await getToken();
-  const isFormData = options.body instanceof FormData;
+  const isFormData = fetchOptions.body instanceof FormData;
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-    ...(options.headers as Record<string, string> | undefined),
+    ...(fetchOptions.headers as Record<string, string> | undefined),
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...fetchOptions,
+      headers,
+      signal: fetchOptions.signal ?? controller.signal,
+    });
+  } catch (err: any) {
+    console.error('[apiFetch] fetch failed:', path, err?.name, err?.message);
+    if (err?.name === 'AbortError') {
+      throw new Error('Request timed out. Please check your connection and try again.');
+    }
+    const detail = err?.message ? ` (${err.message})` : '';
+    throw new Error(`Network error: unable to reach Novelist server (${API_BASE})${detail}.`);
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Request failed' }));
     throw new Error(err.detail || `HTTP ${res.status}`);
   }
   return res.json();
+}
+
+/**
+ * Upload multipart FormData (including native file URIs) cleanly on both
+ * Expo SDK 58 native (via React Native's XMLHttpRequest/OkHttp) and Web.
+ * Expo SDK 58's global `expo/fetch` rejects RN `{ uri, name, type }` parts
+ * with "Unsupported FormDataPart implementation".
+ */
+export async function apiUpload<T>(
+  path: string,
+  formData: FormData,
+  timeoutMs = 60000
+): Promise<T> {
+  if (Platform.OS === 'web') {
+    return apiFetch<T>(path, { method: 'POST', body: formData, timeoutMs });
+  }
+
+  const token = await getToken();
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE}${path}`);
+    xhr.timeout = timeoutMs;
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+    xhr.onload = () => {
+      const text = xhr.responseText || '';
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(text) as T);
+        } catch {
+          reject(new Error('Invalid JSON response from server.'));
+        }
+      } else {
+        let detail = `HTTP ${xhr.status}`;
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed?.detail) detail = parsed.detail;
+        } catch {}
+        reject(new Error(detail));
+      }
+    };
+    xhr.onerror = () => {
+      reject(new Error(`Network error: unable to reach Novelist server (${API_BASE}).`));
+    };
+    xhr.ontimeout = () => {
+      reject(new Error('Upload timed out. Please check your connection and try again.'));
+    };
+    xhr.send(formData as any);
+  });
 }

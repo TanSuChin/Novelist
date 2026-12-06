@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../api';
+import { LocalAiReportCard } from '../LocalAiReportCard';
 import { SafetyBand3D } from './SafetyBand3D';
 import {
   HARDWARE_COMPONENTS,
@@ -90,6 +91,13 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
   const [recordingState, setRecordingState] = useState<RecordingState>('idle');
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordBtnPressed, setRecordBtnPressed] = useState(false);
+  const [bandTranscript, setBandTranscript] = useState('');
+  const [bandAiAnalysis, setBandAiAnalysis] = useState<any>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const speechRecRef = useRef<any>(null);
+  const bandTranscriptRef = useRef('');
 
   // SOS state
   const [sosBtnPressed, setSosBtnPressed] = useState(false);
@@ -205,6 +213,27 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     return () => window.clearInterval(id);
   }, [recordingState]);
 
+  // Live sync with Mobile App events while in Real Device Mode
+  useEffect(() => {
+    if (mode !== 'real' || !device?.device_id) return;
+    const id = window.setInterval(async () => {
+      try {
+        const [d, evs] = await Promise.all([
+          apiFetch<IoTDevice>(`/api/iot/devices/${device.device_id}`),
+          apiFetch<IoTEvent[]>(`/api/iot/events?device_id=${device.device_id}&limit=30`),
+        ]);
+        setDevice(d);
+        setEvents(evs);
+        if (d.recording_state === 'recording' || d.recording_state === 'saved' || d.recording_state === 'idle') {
+          setRecordingState(d.recording_state);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [mode, device?.device_id]);
+
   const postIoTEvent = useCallback(
     async (
       event_type: string,
@@ -253,42 +282,158 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     pulseVibration(320);
     window.setTimeout(() => setRecordBtnPressed(false), 260);
 
+    // In Real Device Mode, dispatch RECORD_TOGGLE to the paired Mobile App instead of using browser mic
+    if (mode === 'real' && deviceRef.current) {
+      const nextState = recordingState === 'recording' ? 'idle' : 'recording';
+      setRecordingState(nextState);
+      if (nextState === 'recording') setRecordingSeconds(0);
+      try {
+        await apiFetch(`/api/iot/devices/${deviceRef.current.device_id}/command`, {
+          method: 'POST',
+          body: JSON.stringify({ command: 'RECORD_TOGGLE' }),
+        });
+        onStatusMessage({
+          text:
+            nextState === 'recording'
+              ? 'Sent RECORD_TOGGLE to your phone — mobile microphone recording starting.'
+              : 'Sent RECORD_TOGGLE to your phone — stopping & uploading mobile recording.',
+          tone: 'info',
+        });
+      } catch (err: any) {
+        onStatusMessage({ text: err.message || 'Could not send command to mobile app.', tone: 'error' });
+      }
+      return;
+    }
+
     if (recordingState !== 'recording') {
       setRecordingSeconds(0);
+      setBandTranscript('');
+      bandTranscriptRef.current = '';
+      setBandAiAnalysis(null);
       setRecordingState('recording');
+      let micCaptured = false;
+      if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          mediaStreamRef.current = stream;
+          audioChunksRef.current = [];
+          const recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+          };
+          mediaRecorderRef.current = recorder;
+          recorder.start();
+          micCaptured = true;
+        } catch {
+          // Gracefully fall back to simulated recording if mic permission is denied/unavailable
+        }
+      }
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const rec = new SpeechRec();
+          rec.continuous = true;
+          rec.interimResults = true;
+          rec.lang = 'en-MY';
+          rec.onresult = (event: any) => {
+            let finalText = '';
+            let interimText = '';
+            for (let i = 0; i < event.results.length; i++) {
+              const t = event.results[i][0]?.transcript || '';
+              if (event.results[i].isFinal) {
+                finalText += t + ' ';
+              } else {
+                interimText += t + ' ';
+              }
+            }
+            const combined = `${finalText} ${interimText}`.trim();
+            if (combined) {
+              bandTranscriptRef.current = combined;
+              setBandTranscript(combined);
+            }
+          };
+          rec.onerror = () => {};
+          rec.start();
+          speechRecRef.current = rec;
+        } catch {
+          // Ignore if browser blocks SpeechRecognition
+        }
+      }
       await postIoTEvent(
         'recording_started',
-        mode === 'simulation'
+        micCaptured
+          ? 'Recording started via Safety Band Record button (live browser microphone).'
+          : mode === 'simulation'
           ? 'Simulated recording started via Safety Band Record button (browser simulation).'
           : 'BLE RECORD_START command sent to Novelist mobile app.'
       );
     } else {
       const durationStr = `${String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:${String(recordingSeconds % 60).padStart(2, '0')}`;
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        await new Promise<void>((resolve) => {
+          recorder.onstop = () => resolve();
+          recorder.stop();
+        });
+      }
+      mediaRecorderRef.current = null;
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+
       setRecordingState('idle');
       try {
-        // Persist simulated recording metadata through the existing /api/recordings endpoint and confirm backend success
+        const audioBlob =
+          audioChunksRef.current.length > 0 ? new Blob(audioChunksRef.current, { type: 'audio/webm' }) : null;
+        audioChunksRef.current = [];
+        const hasRealAudio = Boolean(audioBlob && audioBlob.size > 0);
+        const finalTranscript =
+          bandTranscriptRef.current.trim() ||
+          `[Safety Band ${hasRealAudio ? 'Live Mic' : 'Simulated'} Session — ${durationStr}] Authorized recording triggered by tactile Record button.`;
+
         const formData = new FormData();
-        formData.append('title', `Safety Band ${mode === 'simulation' ? 'Simulated' : 'BLE'} Recording (${durationStr})`);
+        formData.append('title', `Safety Band ${hasRealAudio ? 'Live Mic' : mode === 'simulation' ? 'Simulated' : 'BLE'} Recording (${durationStr})`);
         formData.append('duration', durationStr);
         formData.append(
           'notes',
-          mode === 'simulation'
-            ? 'Created via Novelist Safety Band browser simulator (not a real phone microphone file).'
-            : 'Triggered by Novelist Safety Band BLE button.'
+          hasRealAudio
+            ? 'Real microphone audio captured via Novelist Safety Band.'
+            : 'Created via Novelist Safety Band browser simulator (no mic audio).'
         );
-        formData.append(
-          'manual_transcript',
-          `[Safety Band ${mode === 'simulation' ? 'Simulated' : 'BLE'} Session — ${durationStr}] Authorized recording triggered by tactile Record button.`
-        );
-        const saved = await apiFetch<{ recording_id: number }>('/api/recordings', {
+        formData.append('manual_transcript', finalTranscript);
+        if (hasRealAudio && audioBlob) {
+          formData.append('file', audioBlob, `band_${Date.now()}.webm`);
+        }
+        const saved = await apiFetch<{ recording_id: number; transcription?: { text?: string } }>('/api/recordings', {
           method: 'POST',
           body: formData,
         });
+        const whisperOrLiveTranscript = saved?.transcription?.text?.trim() || finalTranscript;
+
+        // Evaluate transcript with Three-Indicator Rule + Local Qwen 3.5 4B AI
+        const analysis = await apiFetch<any>('/api/detection/analyze', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: `Safety Band Recording (${durationStr})`,
+            transcript: whisperOrLiveTranscript,
+            mode: 'silent',
+            use_local_ai: true,
+          }),
+        }).catch(() => null);
+        if (analysis) setBandAiAnalysis(analysis);
+
         setRecordingState('saved');
         await postIoTEvent(
           'recording_stopped',
-          `Recording saved (${durationStr}) — confirmed by backend (Recording #${saved.recording_id}).`,
-          { duration: durationStr, simulated_audio: mode === 'simulation' },
+          `Recording saved (${durationStr}) — ${hasRealAudio ? 'real .webm audio' : 'simulated'} confirmed by backend (Recording #${saved.recording_id}).`,
+          { duration: durationStr, simulated_audio: !hasRealAudio },
           saved.recording_id
         );
         onDataChanged();
@@ -1147,6 +1292,20 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
                 {String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:{String(recordingSeconds % 60).padStart(2, '0')}
               </div>
             </div>
+            {bandTranscript ? (
+              <div className="p-2.5 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-xs text-[#334155]">
+                <strong>Live Transcript:</strong> {bandTranscript}
+              </div>
+            ) : null}
+            {bandAiAnalysis && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-[#1e3a8a]">
+                  Classification:{' '}
+                  <span className="capitalize">{String(bandAiAnalysis.classification || '').replace(/_/g, ' ')}</span>
+                </p>
+                <LocalAiReportCard report={bandAiAnalysis.local_ai_report} />
+              </div>
+            )}
           </section>
 
           {/* B. SOS Emergency Control */}
@@ -1212,6 +1371,32 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
                 <pre className="whitespace-pre-wrap font-sans text-[11px] text-[#334155] bg-white/90 p-2 rounded-lg border border-[#ffe4e6]">
                   {lastAlertResult.alert_message}
                 </pre>
+                {lastAlertResult.deliveries && lastAlertResult.deliveries.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[11px] font-semibold text-[#881337]">
+                      One-Tap WhatsApp (Vetted Contacts Only):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {lastAlertResult.deliveries.map((d) => {
+                        const digits = String(d.phone_number || '').replace(/[^0-9]/g, '');
+                        const intl = digits.startsWith('0') ? `6${digits}` : digits;
+                        if (!intl) return null;
+                        const waUrl = `https://wa.me/${intl}?text=${encodeURIComponent(lastAlertResult.alert_message)}`;
+                        return (
+                          <a
+                            key={d.contact_id}
+                            href={waUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0f766e] hover:bg-[#115e59] text-white text-[11px] font-semibold transition"
+                          >
+                            Send via WhatsApp · {d.contact_name}
+                          </a>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <p className="text-[11px] text-[#881337]">{lastAlertResult.notice}</p>
               </div>
             )}

@@ -26,7 +26,13 @@
           "microphonePermission": "Novelist uses the microphone only during explicitly activated safety-monitoring sessions."
         }
       ],
-      "expo-audio"
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Novelist uses the microphone only during explicitly activated safety-monitoring sessions.",
+          "recordAudioAndroid": true
+        }
+      ]
     ]
   }
 }

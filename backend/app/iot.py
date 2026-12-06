@@ -11,6 +11,9 @@ from .database import get_db
 
 router = APIRouter(prefix="/api/iot", tags=["iot"])
 
+# In-memory real-time command queue: device_id -> list of pending commands
+_PENDING_COMMANDS: Dict[int, List[Dict[str, Any]]] = {}
+
 SOS_ALERT_TEMPLATE = (
     "NOVELIST EMERGENCY ALERT\n\n"
     "An emergency SOS has been activated by the Novelist Safety Band.\n\n"
@@ -70,6 +73,11 @@ class IoTEventCreate(BaseModel):
 class EventActionRequest(BaseModel):
     selected_contact_ids: Optional[List[int]] = None
     reason: Optional[str] = None
+
+
+class DeviceCommandRequest(BaseModel):
+    command: str = Field(..., pattern="^(RECORD_TOGGLE|SOS_HOLD_3S|FALL_SIMULATE)$")
+    payload: Dict[str, Any] = Field(default_factory=dict)
 
 
 def _ensure_default_sim_device(conn, uid: int) -> None:
@@ -696,5 +704,47 @@ def cancel_iot_event(
             "notice": "Alert cancelled. No contacts were notified.",
             "device": _fetch_device_with_status(conn, ev["device_id"], uid),
         }
+    finally:
+        conn.close()
+
+
+@router.post("/devices/{device_id}/command")
+def queue_device_command(
+    device_id: int,
+    req: DeviceCommandRequest,
+    current_user: dict = Depends(require_protected_user),
+):
+    """Queue a real-time remote command from the Web 3D Safety Band to the Mobile App."""
+    uid = current_user["sub"]
+    conn = get_db()
+    try:
+        device = _fetch_device_with_status(conn, device_id, uid)
+        if not device:
+            raise HTTPException(status_code=404, detail="IoT device not found")
+        cmd_entry = {
+            "command": req.command,
+            "payload": req.payload,
+            "queued_at": datetime.utcnow().isoformat() + "Z",
+        }
+        _PENDING_COMMANDS.setdefault(device_id, []).append(cmd_entry)
+        return {"queued": True, "device_id": device_id, **cmd_entry}
+    finally:
+        conn.close()
+
+
+@router.get("/devices/{device_id}/commands")
+def poll_device_commands(
+    device_id: int,
+    current_user: dict = Depends(require_protected_user),
+):
+    """Pop and return pending remote commands for the Mobile App."""
+    uid = current_user["sub"]
+    conn = get_db()
+    try:
+        device = _fetch_device_with_status(conn, device_id, uid)
+        if not device:
+            raise HTTPException(status_code=404, detail="IoT device not found")
+        cmds = _PENDING_COMMANDS.pop(device_id, [])
+        return {"device_id": device_id, "commands": cmds}
     finally:
         conn.close()

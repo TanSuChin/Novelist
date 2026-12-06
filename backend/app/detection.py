@@ -35,34 +35,123 @@ class TranscriptionService:
         self.api_key = os.getenv("ILMU_API_KEY", "").strip()
         self.endpoint = os.getenv("ILMU_ASR_ENDPOINT", "https://api.ilmu.ai/v1/audio/transcriptions")
         self.model = os.getenv("ILMU_ASR_MODEL", "ilmu-asr-v4.2")
+        self._whisper_model = None
 
     @property
     def mode(self) -> str:
-        return "ilmu-asr-v4.2" if self.api_key else "mock-ilmu-asr-v4.2"
+        return "ilmu-asr-v4.2" if self.api_key else "faster-whisper/local"
 
-    def transcribe(self, filename: str, manual_transcript: Optional[str] = None) -> dict:
-        if manual_transcript and manual_transcript.strip():
+    def _get_whisper_model(self):
+        if self._whisper_model is None:
+            from faster_whisper import WhisperModel
+            model_size = os.getenv("WHISPER_MODEL_SIZE", "base")
+            self._whisper_model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        return self._whisper_model
+
+    def transcribe(
+        self,
+        filename: str,
+        manual_transcript: Optional[str] = None,
+        file_path: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> dict:
+        lang_clean = (language or "").strip().lower()
+        whisper_lang = lang_clean if lang_clean in ("en", "ms") else None
+        manual_clean = (manual_transcript or "").strip()
+
+        if file_path and os.path.exists(file_path):
+            file_size = os.path.getsize(file_path)
+            if file_size == 0:
+                print(f"[STT] Empty audio file (0 bytes) for {filename}")
+                if manual_clean:
+                    return {
+                        "model": self.mode,
+                        "language": whisper_lang or "en/ms",
+                        "text": manual_clean,
+                        "is_mock": False,
+                        "speech_detected": False,
+                        "status": "empty_audio",
+                    }
+                return {
+                    "model": self.mode,
+                    "language": whisper_lang or "en/ms",
+                    "text": "",
+                    "is_mock": False,
+                    "speech_detected": False,
+                    "status": "empty_audio",
+                    "error": "Recorded audio file is empty.",
+                }
+
+            try:
+                model = self._get_whisper_model()
+                transcribe_kwargs = {
+                    "beam_size": 3,
+                    "vad_filter": True,
+                    "vad_parameters": {"min_silence_duration_ms": 500},
+                    "condition_on_previous_text": False,
+                }
+                if whisper_lang:
+                    transcribe_kwargs["language"] = whisper_lang
+
+                segments, info = model.transcribe(file_path, **transcribe_kwargs)
+                kept_parts: List[str] = []
+                for s in segments:
+                    seg_text = s.text.strip()
+                    if not seg_text:
+                        continue
+                    # Drop likely hallucinations on low-confidence/non-speech audio
+                    if getattr(s, "no_speech_prob", 0.0) > 0.75 and getattr(s, "avg_logprob", 0.0) < -1.0:
+                        continue
+                    kept_parts.append(seg_text)
+                text = " ".join(kept_parts).strip()
+                detected_lang = getattr(info, "language", None) or whisper_lang or "auto"
+                if text:
+                    return {
+                        "model": "faster-whisper",
+                        "language": detected_lang,
+                        "text": text,
+                        "is_mock": False,
+                        "speech_detected": True,
+                        "status": "ok",
+                    }
+                print(f"[STT] No speech detected in {filename} (lang={detected_lang}, size={file_size}B)")
+                return {
+                    "model": "faster-whisper",
+                    "language": detected_lang,
+                    "text": manual_clean,
+                    "is_mock": False,
+                    "speech_detected": False,
+                    "status": "no_speech",
+                }
+            except Exception as exc:
+                print(f"[STT] faster-whisper error for {filename}: {exc}")
+                return {
+                    "model": self.mode,
+                    "language": whisper_lang or "en/ms",
+                    "text": manual_clean,
+                    "is_mock": False,
+                    "speech_detected": False,
+                    "status": "error",
+                    "error": f"Speech recognition failed: {exc}",
+                }
+
+        if manual_clean:
             return {
                 "model": self.mode,
-                "language": "en/ms",
-                "text": manual_transcript.strip(),
+                "language": whisper_lang or "en/ms",
+                "text": manual_clean,
                 "is_mock": not bool(self.api_key),
+                "speech_detected": True,
+                "status": "manual",
             }
-        # Local Whisper / faster-whisper integration point:
-        # When `faster_whisper` is installed locally, audio files can be transcribed
-        # completely offline here without sending audio to external APIs.
-        # Example:
-        #   from faster_whisper import WhisperModel
-        #   model = WhisperModel("small", device="cpu", compute_type="int8")
-        #   segments, _ = model.transcribe(file_path)
-        #   return {"model": "faster-whisper", "language": "auto", "text": " ".join(s.text for s in segments), "is_mock": False}
 
-        # In absence of live ILMU_API_KEY or local Whisper, return a realistic mock transcript
         return {
             "model": self.mode,
-            "language": "en/ms",
+            "language": whisper_lang or "en/ms",
             "text": f"[Mock {self.model} transcript for {filename}] Audio captured during active safety session.",
             "is_mock": True,
+            "speech_detected": False,
+            "status": "mock",
         }
 
 

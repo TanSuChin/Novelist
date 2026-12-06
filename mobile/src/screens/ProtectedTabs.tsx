@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Linking,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,37 +13,87 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import Svg, { Circle, Line, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import {
   AudioModule,
   RecordingPresets,
   setAudioModeAsync,
   useAudioRecorder,
+  useAudioRecorderState,
 } from 'expo-audio';
 import {
+  AlertTriangle,
   Bookmark,
+  Bot,
+  FileText,
   Heart,
-  History,
   Home,
   LogOut,
   Mic,
   Phone,
   Play,
+  Plus,
   RefreshCw,
   Shield,
   Square,
   Trash2,
-  User,
   Volume2,
   VolumeX,
   Watch,
-  Bluetooth,
 } from 'lucide-react-native';
-import { apiFetch, getLastDailyMessageIndex, setLastDailyMessageIndex, syncOfflineIncidents, type UserSession } from '../api';
-import { SafetyBandBleGateway, type BandBleEvent, type ScannedBandDevice } from '../ble/safetyBandBle';
+import {
+  apiFetch,
+  apiUpload,
+  getLastDailyMessageIndex,
+  setLastDailyMessageIndex,
+  syncOfflineIncidents,
+  type UserSession,
+} from '../api';
+import {
+  AbuseFrequencyChartMobile,
+  LocalAiReportCardMobile,
+  MalaysiaTrendChartMobile,
+} from '../components/MobileCharts';
+import { SafetyBandTab } from '../components/SafetyBandTab';
 import { DAILY_SUPPORTIVE_MESSAGES, MALAYSIA_HELPLINES } from '../data';
 
 const Tab = createBottomTabNavigator();
+
+const VOICE_RECORDING_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  isMeteringEnabled: true,
+};
+
+type SttLanguage = 'auto' | 'en' | 'ms';
+
+interface TranscriptionResponse {
+  recording_id: number;
+  transcription?: {
+    text?: string;
+    language?: string;
+    model?: string;
+    is_mock?: boolean;
+    speech_detected?: boolean;
+    status?: string;
+    error?: string;
+  };
+}
+
+function formatDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function inferAudioUploadMeta(uri: string): { name: string; type: string } {
+  const clean = uri.split('?')[0].toLowerCase();
+  if (clean.endsWith('.wav')) return { name: 'session.wav', type: 'audio/wav' };
+  if (clean.endsWith('.webm')) return { name: 'session.webm', type: 'audio/webm' };
+  if (clean.endsWith('.caf')) return { name: 'session.caf', type: 'audio/x-caf' };
+  if (clean.endsWith('.3gp')) return { name: 'session.3gp', type: 'audio/3gpp' };
+  if (clean.endsWith('.mp3')) return { name: 'session.mp3', type: 'audio/mpeg' };
+  return { name: 'session.m4a', type: 'audio/mp4' };
+}
 
 interface ProtectedTabsProps {
   user: UserSession;
@@ -52,33 +104,70 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
   const [summary, setSummary] = useState<any>(null);
   const [incidents, setIncidents] = useState<any[]>([]);
   const [recordings, setRecordings] = useState<any[]>([]);
+  const [reports, setReports] = useState<any[]>([]);
   const [contacts, setContacts] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
   const [wellbeing, setWellbeing] = useState<any>(null);
   const [banner, setBanner] = useState('');
   const [dailyMessage, setDailyMessage] = useState<string>(DAILY_SUPPORTIVE_MESSAGES[0]);
 
-  // Daily Check-in state
+  // Sub-tab states mirroring Vercel Web App
+  const [recordsTab, setRecordsTab] = useState<'history' | 'trends' | 'audio' | 'reports'>('history');
+  const [supportTab, setSupportTab] = useState<'helplines' | 'ai_guide' | 'messages' | 'learn'>('helplines');
+  const [safetyTab, setSafetyTab] = useState<'monitor' | 'contacts'>('monitor');
+  const [logMode, setLogMode] = useState<'journal' | 'voice'>('journal');
+
+  // Filters
+  const [recordSearch, setRecordSearch] = useState('');
+  const [recordFilter, setRecordFilter] = useState<'all' | 'psychological' | 'physical'>('all');
+  const [msgFilter, setMsgFilter] = useState<'all' | 'saved'>('all');
+
+  // Daily Check-in
   const [checkinOpen, setCheckinOpen] = useState(false);
   const [checkinMood, setCheckinMood] = useState<'calm' | 'hopeful' | 'anxious' | 'overwhelmed' | 'hurt'>('calm');
   const [checkinStress, setCheckinStress] = useState(40);
   const [checkinNote, setCheckinNote] = useState('');
 
-  // Malaysia AI Support Guide state
+  // Malaysia AI Support Guide
   const [coachQuestion, setCoachQuestion] = useState('');
   const [coachReply, setCoachReply] = useState<any>(null);
   const [coachBusy, setCoachBusy] = useState(false);
 
-  // Written Incident Log + Local AI Report state
+  // Written Incident Log & Voice Note
   const [journalText, setJournalText] = useState('');
   const [journalResult, setJournalResult] = useState<any>(null);
   const [journalBusy, setJournalBusy] = useState(false);
-  const [reports, setReports] = useState<any[]>([]);
-  const [recordFilter, setRecordFilter] = useState<'all' | 'psychological' | 'physical'>('all');
-  const [recordSearch, setRecordSearch] = useState('');
-  const [msgFilter, setMsgFilter] = useState<'all' | 'saved'>('all');
-  const [trendScale, setTrendScale] = useState<'daily' | 'monthly'>('daily');
-  const [showTrendTable, setShowTrendTable] = useState(false);
+  const [voiceNoteText, setVoiceNoteText] = useState('');
+  const [voiceResult, setVoiceResult] = useState<any>(null);
+  const [lastTranscript, setLastTranscript] = useState<{ text: string; language: string } | null>(null);
+  const [sttLanguage, setSttLanguage] = useState<SttLanguage>('auto');
+
+  // Audio Recording (expo-audio)
+  const audioRecorder = useAudioRecorder(VOICE_RECORDING_OPTIONS, (status) => {
+    if (status.hasError && status.error) {
+      console.warn('[VoiceSTT] Recorder status error:', status.error);
+      if (mountedRef.current) {
+        setBanner(`Microphone error: ${status.error}`);
+      }
+    }
+  });
+  const recorderState = useAudioRecorderState(audioRecorder, 300);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [safetyMode, setSafetyMode] = useState<'silent' | 'siren'>('silent');
+  const [sirenActive, setSirenActive] = useState(false);
+
+  const isRecordingRef = useRef(false);
+  const isStoppingRef = useRef(false);
+  const recordSecondsRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  // New Trusted Contact
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactRel, setContactRel] = useState('Friend');
+  const [contactExclude, setContactExclude] = useState(false);
 
   const pickDailyMessage = async () => {
     const lastIdx = await getLastDailyMessageIndex();
@@ -87,32 +176,6 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
     await setLastDailyMessageIndex(nextIdx);
     setDailyMessage(DAILY_SUPPORTIVE_MESSAGES[nextIdx]);
   };
-
-  // Audio Recording State (expo-audio)
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
-  const [safetyMode, setSafetyMode] = useState<'silent' | 'siren'>('silent');
-  const [sirenActive, setSirenActive] = useState(false);
-
-  // New Contact
-  const [contactName, setContactName] = useState('');
-  const [contactPhone, setContactPhone] = useState('');
-
-  // Safety Band BLE Gateway State
-  const bleGatewayRef = useRef<SafetyBandBleGateway | null>(null);
-  if (!bleGatewayRef.current) {
-    bleGatewayRef.current = new SafetyBandBleGateway();
-  }
-  const [bandDeviceId, setBandDeviceId] = useState<number | null>(null);
-  const [bandMode, setBandMode] = useState<'simulation' | 'real'>('simulation');
-  const [bandConnected, setBandConnected] = useState(false);
-  const [bandBattery, setBandBattery] = useState(88);
-  const [bandScanning, setBandScanning] = useState(false);
-  const [scannedBands, setScannedBands] = useState<ScannedBandDevice[]>([]);
-  const [bandLog, setBandLog] = useState<string[]>([]);
-  const isRecordingRef = useRef(false);
-  isRecordingRef.current = isRecording;
 
   const loadAll = async () => {
     try {
@@ -133,233 +196,259 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       setContacts(con);
       setMessages(msg);
       if (wb) setWellbeing(wb);
-      // Sync registered Safety Band device from backend
-      try {
-        const iotDevices = await apiFetch<any[]>('/api/iot/devices');
-        if (iotDevices.length > 0) {
-          setBandDeviceId(iotDevices[0].device_id);
-          setBandBattery(iotDevices[0].battery_percent ?? 88);
-        }
-      } catch {
-        // Non-blocking if offline
-      }
     } catch (e: any) {
       setBanner(e.message || 'Offline or server unreachable');
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     pickDailyMessage();
     loadAll();
+    return () => {
+      mountedRef.current = false;
+      if (isRecordingRef.current) {
+        isRecordingRef.current = false;
+        audioRecorder.stop().catch(() => {});
+        setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+      }
+    };
   }, []);
 
   useEffect(() => {
     if (!isRecording) return;
-    const timer = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    const timer = setInterval(() => {
+      recordSecondsRef.current += 1;
+      setRecordSeconds(recordSecondsRef.current);
+    }, 1000);
     return () => clearInterval(timer);
   }, [isRecording]);
 
-  const startRecording = async () => {
+  const releaseMicrophoneSession = async () => {
     try {
-      const perm = await AudioModule.requestRecordingPermissionsAsync();
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    } catch (e: any) {
+      console.warn('[VoiceSTT] Failed to release audio session:', e?.message || e);
+    }
+  };
+
+  const handleQuickExitPress = async () => {
+    if (isRecordingRef.current) {
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      await audioRecorder.stop().catch(() => {});
+      await releaseMicrophoneSession();
+    }
+    onQuickExit();
+  };
+
+  const startRecording = async (): Promise<boolean> => {
+    if (isRecordingRef.current || isStoppingRef.current || isTranscribing) {
+      console.log('[VoiceSTT] Ignoring startRecording while busy');
+      return false;
+    }
+    setBanner('');
+    try {
+      let perm = await AudioModule.getRecordingPermissionsAsync();
       if (!perm.granted) {
-        Alert.alert('Microphone Permission', 'Microphone access is required only when you start a safety session.');
-        return;
+        perm = await AudioModule.requestRecordingPermissionsAsync();
       }
+      if (!perm.granted) {
+        if (perm.canAskAgain === false) {
+          const msg = 'Microphone permission is permanently denied. Enable it in device Settings to use voice-to-text.';
+          setBanner(msg);
+          Alert.alert('Microphone Permission Required', msg, [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) },
+          ]);
+        } else {
+          const msg = 'Microphone permission was denied. Allow microphone access to detect speech.';
+          setBanner(msg);
+          Alert.alert('Microphone Permission', msg);
+        }
+        return false;
+      }
+
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await audioRecorder.prepareToRecordAsync();
+      await audioRecorder.prepareToRecordAsync(VOICE_RECORDING_OPTIONS);
       audioRecorder.record();
+      recordSecondsRef.current = 0;
+      isRecordingRef.current = true;
       setRecordSeconds(0);
       setIsRecording(true);
+      console.log('[VoiceSTT] Recording started (lang=%s)', sttLanguage);
+      return true;
     } catch (err: any) {
-      Alert.alert('Recording Error', err.message || 'Could not start recording.');
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      await releaseMicrophoneSession();
+      const rawMsg = err?.message || 'Could not initialize microphone.';
+      const msg = /busy|in use|occupied|focus/i.test(rawMsg)
+        ? 'Microphone is currently unavailable or in use by another app.'
+        : `Could not start recording: ${rawMsg}`;
+      console.error('[VoiceSTT] startRecording failed:', err);
+      setBanner(msg);
+      Alert.alert('Recording Error', msg);
+      return false;
     }
   };
 
-  const stopRecording = async () => {
-    if (!isRecording) return;
+  const stopRecording = async (opts?: { skipAnalyze?: boolean }): Promise<string | null> => {
+    if (!isRecordingRef.current || isStoppingRef.current) return null;
+    isStoppingRef.current = true;
+    isRecordingRef.current = false;
     setIsRecording(false);
-    await audioRecorder.stop();
-    const uri = audioRecorder.uri;
+    setIsTranscribing(true);
 
-    if (uri) {
-      try {
-        const formData = new FormData();
-        formData.append('title', `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mobile Session`);
-        formData.append('duration', `00:${String(recordSeconds).padStart(2, '0')}`);
-        formData.append('notes', `Recorded in ${safetyMode} mode`);
-        formData.append('file', { uri, name: 'session.m4a', type: 'audio/m4a' } as any);
-        await apiFetch('/api/recordings', { method: 'POST', body: formData });
-        setBanner('Recording saved and transcribed.');
-        await loadAll();
-      } catch (e: any) {
-        setBanner(e.message || 'Saved locally; upload failed.');
-      }
-    }
-  };
-
-  const appendBandLog = (entry: string) => {
-    const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    setBandLog((prev) => [`[${ts}] ${entry}`, ...prev].slice(0, 20));
-  };
-
-  const handleBandEvent = async (evt: BandBleEvent, sourceMode: 'simulation' | 'real') => {
-    appendBandLog(`Event: ${evt.evt} (${sourceMode})`);
-
-    if (evt.evt === 'RECORD_TOGGLE') {
-      if (isRecordingRef.current) {
-        await stopRecording();
-        await bleGatewayRef.current?.sendCommand('LED_RECORD_OFF');
-        if (bandDeviceId) {
-          await apiFetch('/api/iot/events', {
-            method: 'POST',
-            body: JSON.stringify({
-              device_id: bandDeviceId,
-              event_type: 'recording_stopped',
-              source_mode: sourceMode,
-              summary: 'Mobile recording stopped via Safety Band button.',
-            }),
-          }).catch(() => {});
-        }
-      } else {
-        await startRecording();
-        await bleGatewayRef.current?.sendCommand('LED_RECORD_ON');
-        if (bandDeviceId) {
-          await apiFetch('/api/iot/events', {
-            method: 'POST',
-            body: JSON.stringify({
-              device_id: bandDeviceId,
-              event_type: 'recording_started',
-              source_mode: sourceMode,
-              summary: 'Mobile recording started via Safety Band button.',
-            }),
-          }).catch(() => {});
-        }
-      }
-      return;
-    }
-
-    if (evt.evt === 'SOS_HOLD_3S' || evt.evt === 'FALL_POSSIBLE') {
-      const isFall = evt.evt === 'FALL_POSSIBLE';
-      let createdEventId: number | null = null;
-      if (bandDeviceId) {
-        try {
-          const res = await apiFetch<any>('/api/iot/events', {
-            method: 'POST',
-            body: JSON.stringify({
-              device_id: bandDeviceId,
-              event_type: isFall ? 'fall_detected' : 'sos_triggered',
-              source_mode: sourceMode,
-              summary: isFall
-                ? 'Possible fall detected by ESP32 IMU (prototype heuristic).'
-                : 'SOS held for 3s on Novelist Safety Band.',
-              payload: evt,
-            }),
-          });
-          if (res.duplicate_suppressed) {
-            appendBandLog('Duplicate SOS suppressed.');
-            return;
-          }
-          createdEventId = res.event_id;
-        } catch {
-          setBanner('Network unavailable: could not sync band emergency event to server.');
-        }
-      }
-
-      Alert.alert(
-        isFall ? 'Possible Fall Detected' : 'Emergency SOS Activated',
-        isFall
-          ? 'The Novelist Safety Band detected a sudden impact and orientation change (prototype only — not medically validated). Are you OK?'
-          : 'An emergency SOS was triggered by the Novelist Safety Band. Confirm to notify vetted trusted contacts or cancel now.',
-        [
-          {
-            text: isFall ? "I'm OK (Cancel)" : 'Cancel SOS',
-            style: 'cancel',
-            onPress: async () => {
-              await bleGatewayRef.current?.sendCommand('HAPTIC_CANCEL');
-              if (createdEventId) {
-                await apiFetch(`/api/iot/events/${createdEventId}/cancel`, {
-                  method: 'POST',
-                  body: JSON.stringify({ reason: isFall ? "User tapped I'm OK" : 'User cancelled SOS' }),
-                }).catch(() => {});
-              }
-              appendBandLog(isFall ? 'Fall alert cancelled by user.' : 'SOS cancelled by user.');
-            },
-          },
-          {
-            text: isFall ? 'Request Help' : 'Send Alert',
-            style: 'destructive',
-            onPress: async () => {
-              await bleGatewayRef.current?.sendCommand('HAPTIC_SOS');
-              if (createdEventId) {
-                try {
-                  const confirmRes = await apiFetch<any>(`/api/iot/events/${createdEventId}/confirm`, {
-                    method: 'POST',
-                    body: JSON.stringify({}),
-                  });
-                  setBanner(`${confirmRes.delivery_status.toUpperCase()}: ${confirmRes.notice}`);
-                  appendBandLog(`Alert delivery status: ${confirmRes.delivery_status}`);
-                } catch (e: any) {
-                  setBanner(`Alert failed: ${e.message || 'Network error'}`);
-                }
-              }
-            },
-          },
-        ]
-      );
-    }
-  };
-
-  const scanForHardwareBands = async () => {
-    const gw = bleGatewayRef.current;
-    if (!gw?.isNativeBleAvailable()) {
-      Alert.alert(
-        'Expo Development Build Required',
-        'Native BLE (react-native-ble-plx) is not available in Expo Go. Build an Expo Development Build (eas build --profile development) to pair a physical ESP32 band, or continue testing in Simulation Mode.'
-      );
-      return;
-    }
-    setBandScanning(true);
-    setScannedBands([]);
+    const preStopStatus = (audioRecorder as any).getStatus?.();
+    let stopError: string | null = null;
     try {
-      await gw.scanForBands((d) => {
-        setScannedBands((prev) => (prev.some((x) => x.id === d.id) ? prev : [...prev, d]));
-      });
+      await audioRecorder.stop();
     } catch (e: any) {
-      setBanner(e.message || 'BLE scan failed.');
+      stopError = e?.message || 'Failed to finalize recording.';
+      console.error('[VoiceSTT] audioRecorder.stop() error:', e);
     } finally {
-      setBandScanning(false);
+      await releaseMicrophoneSession();
     }
-  };
 
-  const connectHardwareBand = async (scanned: ScannedBandDevice) => {
-    const gw = bleGatewayRef.current;
-    if (!gw) return;
+    const postStopStatus = (audioRecorder as any).getStatus?.();
+    const uri = audioRecorder.uri || postStopStatus?.url || preStopStatus?.url || null;
+    const durationMillis = Math.max(
+      Number(postStopStatus?.durationMillis || 0),
+      Number(preStopStatus?.durationMillis || 0),
+      recordSecondsRef.current * 1000
+    );
+    const fileSize = Number(postStopStatus?.fileSize ?? preStopStatus?.fileSize ?? -1);
+    const durationSecs = Math.max(recordSecondsRef.current, Math.round(durationMillis / 1000));
+    const durationLabel = formatDuration(durationSecs);
+    const typedContext = voiceNoteText.trim();
+
+    console.log('[VoiceSTT] Recording stopped:', { uri, durationMillis, fileSize, stopError });
+
+    if (stopError && !uri) {
+      if (mountedRef.current) {
+        setBanner(`Recording stopped with an error: ${stopError}`);
+        setIsTranscribing(false);
+      }
+      isStoppingRef.current = false;
+      return null;
+    }
+
+    if (!uri) {
+      if (mountedRef.current) {
+        setBanner('No audio file was captured. Please check microphone access and try again.');
+        setIsTranscribing(false);
+      }
+      isStoppingRef.current = false;
+      return null;
+    }
+
+    if (durationMillis < 350 || fileSize === 0) {
+      if (mountedRef.current) {
+        setBanner('Recording was too short or empty. Hold/speak for at least 1 second and try again.');
+        setIsTranscribing(false);
+      }
+      isStoppingRef.current = false;
+      return null;
+    }
+
     try {
-      const info = await gw.connect(scanned.id, {
-        onEvent: (evt) => handleBandEvent(evt, 'real'),
-        onBattery: (pct) => setBandBattery(pct),
-        onDisconnected: (reason) => {
-          setBandConnected(false);
-          appendBandLog(reason);
-          setBanner('Safety Band BLE disconnected.');
-        },
-      });
-      setBandMode('real');
-      setBandConnected(true);
-      appendBandLog(`Connected via BLE: ${info.deviceIdentifier} (v${info.firmware})`);
-      const reg = await apiFetch<any>('/api/iot/devices/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          device_identifier: info.deviceIdentifier,
-          device_name: scanned.name,
-          firmware_version: info.firmware,
-          mode: 'real',
-        }),
-      });
-      setBandDeviceId(reg.device_id);
+      const uploadMeta = inferAudioUploadMeta(uri);
+      const formData = new FormData();
+      formData.append('title', `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mobile Voice Note (${durationLabel})`);
+      formData.append('duration', durationLabel);
+      formData.append('notes', `Recorded in ${safetyMode} mode`);
+      formData.append('manual_transcript', typedContext);
+      formData.append('language', sttLanguage);
+      if (Platform.OS === 'web') {
+        const localFileRes = await fetch(uri);
+        if (!localFileRes.ok) {
+          throw new Error('Could not read recorded audio data in browser.');
+        }
+        const blob = await localFileRes.blob();
+        if (blob.size === 0) {
+          if (mountedRef.current) {
+            setBanner('Recorded audio file was empty (0 bytes). Please try speaking again.');
+          }
+          return null;
+        }
+        formData.append('file', blob, uploadMeta.name);
+      } else {
+        formData.append('file', {
+          uri,
+          name: uploadMeta.name,
+          type: uploadMeta.type,
+        } as any);
+      }
+
+      const recRes = await apiUpload<TranscriptionResponse>('/api/recordings', formData, 60000);
+
+      const stt = recRes?.transcription;
+      const recognizedText = stt?.text?.trim() || '';
+      const speechDetected = stt?.speech_detected ?? Boolean(recognizedText);
+      const detectedLang = stt?.language || sttLanguage;
+      console.log('[VoiceSTT] Server transcription:', stt);
+
+      if (!mountedRef.current) return recognizedText || null;
+
+      if (stt?.status === 'error') {
+        setBanner(stt.error || 'Speech recognition service failed. Please try again.');
+        return null;
+      }
+
+      if (!speechDetected && !recognizedText) {
+        setBanner('No speech detected in the recording. Please speak clearly into the microphone and try again.');
+        await loadAll();
+        return null;
+      }
+
+      const finalText = recognizedText || typedContext;
+      if (speechDetected && recognizedText) {
+        setLastTranscript({ text: recognizedText, language: detectedLang });
+        setVoiceNoteText((prev) => {
+          const existing = prev.trim();
+          if (!existing || existing === recognizedText) return recognizedText;
+          return `${existing}\n${recognizedText}`;
+        });
+      }
+
+      if (!opts?.skipAnalyze && finalText) {
+        const analysis = await apiFetch<any>('/api/detection/analyze', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mobile Voice Note (${durationLabel})`,
+            transcript: finalText,
+            mode: safetyMode,
+            use_local_ai: true,
+          }),
+          timeoutMs: 45000,
+        }).catch((err) => {
+          console.warn('[VoiceSTT] Analysis request failed:', err?.message || err);
+          return null;
+        });
+        if (analysis && mountedRef.current) setVoiceResult(analysis);
+      }
+
+      if (mountedRef.current) {
+        setBanner(
+          speechDetected
+            ? `Speech transcribed (${detectedLang.toUpperCase()}) and saved.`
+            : 'Recording saved with your written context (no speech detected in audio).'
+        );
+        await loadAll();
+      }
+      return finalText || null;
     } catch (e: any) {
-      setBanner(e.message || 'Could not connect to Safety Band.');
+      console.error('[VoiceSTT] Upload/transcription error:', e);
+      if (mountedRef.current) {
+        setBanner(e?.message || 'Unable to transcribe audio. Check your connection and try again.');
+      }
+      return null;
+    } finally {
+      isStoppingRef.current = false;
+      if (mountedRef.current) {
+        setIsTranscribing(false);
+      }
     }
   };
 
@@ -374,579 +463,7 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
     );
   };
 
-  const HomeScreen = () => (
-    <ScrollView contentContainerStyle={styles.scroll}>
-      <View style={styles.hero}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.heroTitle}>Welcome, {user.name.split(' ')[0]}</Text>
-          <TouchableOpacity style={styles.quickExit} onPress={onQuickExit}>
-            <LogOut size={14} color="#be123c" />
-            <Text style={styles.quickExitText}>Quick Exit</Text>
-          </TouchableOpacity>
-        </View>
-        <Text style={styles.heroSub}>Private, calming space. Quick Exit returns to the reader.</Text>
-      </View>
-
-      {banner ? <Text style={styles.banner}>{banner}</Text> : null}
-
-      {/* Daily Supportive Message Card */}
-      <View style={styles.dailyCard}>
-        <View style={styles.rowBetween}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Heart size={16} color="#0f766e" fill="#99f6e4" />
-            <Text style={styles.dailyLabel}>A Gentle Reminder</Text>
-          </View>
-          <TouchableOpacity onPress={pickDailyMessage} hitSlop={8} accessibilityLabel="Refresh supportive message">
-            <RefreshCw size={15} color="#0f766e" />
-          </TouchableOpacity>
-        </View>
-        <Text style={styles.dailyText}>"{dailyMessage}"</Text>
-      </View>
-
-      {/* Talian Kasih 15999 Quick-Call Strip */}
-      <View style={styles.talianStrip}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.talianTitle}>Talian Kasih · 24/7</Text>
-          <Text style={styles.talianSub}>Free, confidential Malaysia support</Text>
-        </View>
-        <TouchableOpacity style={styles.talianBtn} onPress={() => Linking.openURL('tel:15999')}>
-          <Phone size={14} color="#fff" />
-          <Text style={styles.smallBtnText}>15999</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* 5-Heart Wellbeing Shield */}
-      {wellbeing && (
-        <View style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.cardTitle}>Safety &amp; Wellbeing Shield</Text>
-            <Text style={styles.badge}>
-              {wellbeing.hearts_remaining} / {wellbeing.hearts_max} Hearts
-            </Text>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {Array.from({ length: wellbeing.hearts_max }).map((_, idx) => {
-              const intact = idx < wellbeing.hearts_remaining;
-              return (
-                <View
-                  key={idx}
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 17,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: intact ? '#f0fdfa' : wellbeing.hearts_remaining === 0 ? '#fff1f2' : '#f3f6fa',
-                  }}
-                >
-                  <Heart
-                    size={18}
-                    color={intact ? '#0f766e' : wellbeing.hearts_remaining === 0 ? '#be123c' : '#64748b'}
-                    fill={intact ? '#0f766e' : 'none'}
-                  />
-                </View>
-              );
-            })}
-          </View>
-          <Text style={styles.meta}>
-            Emotional: {wellbeing.breakdown?.emotional_count ?? 0} • Physical: {wellbeing.breakdown?.physical_count ?? 0} • Latest stress: {wellbeing.breakdown?.latest_stress ?? 0}%
-          </Text>
-        </View>
-      )}
-
-      {/* Daily Stress & Mood Check-In */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.cardTitle}>Daily Stress &amp; Mood Check-In</Text>
-          <TouchableOpacity onPress={() => setCheckinOpen((v) => !v)}>
-            <Text style={{ color: '#1d4ed8', fontSize: 12, fontWeight: '700' }}>
-              {checkinOpen ? 'Hide' : 'Check In'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-        {checkinOpen && (
-          <View style={{ gap: 10 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {(['calm', 'hopeful', 'anxious', 'overwhelmed', 'hurt'] as const).map((m) => (
-                <TouchableOpacity
-                  key={m}
-                  onPress={() => setCheckinMood(m)}
-                  style={[
-                    styles.catPillSmall,
-                    checkinMood === m && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
-                  ]}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: checkinMood === m ? '#fff' : '#334155', textTransform: 'capitalize' }}>
-                    {m}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={styles.meta}>Stress Level: {checkinStress}%</Text>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {[20, 40, 60, 80].map((val) => (
-                  <TouchableOpacity
-                    key={val}
-                    onPress={() => setCheckinStress(val)}
-                    style={[
-                      styles.catPillSmall,
-                      checkinStress === val && { backgroundColor: '#0f766e', borderColor: '#0f766e' },
-                    ]}
-                  >
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: checkinStress === val ? '#fff' : '#334155' }}>
-                      {val}%
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-            <TextInput
-              style={styles.input}
-              placeholder="How was your day? (Optional)"
-              value={checkinNote}
-              onChangeText={setCheckinNote}
-            />
-            <TouchableOpacity
-              style={styles.smallBtn}
-              onPress={async () => {
-                try {
-                  const res = await apiFetch<any>('/api/wellbeing/checkin', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      mood: checkinMood,
-                      stress_level: checkinStress,
-                      reflection_note: checkinNote,
-                    }),
-                  });
-                  setWellbeing(res);
-                  setCheckinNote('');
-                  setCheckinOpen(false);
-                  setBanner(res.heart_alert_message || 'Daily check-in saved.');
-                } catch (e: any) {
-                  setBanner(e.message || 'Could not save check-in.');
-                }
-              }}
-            >
-              <Text style={styles.smallBtnText}>Save Daily Check-In</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-      </View>
-
-      <View style={styles.statsGrid}>
-        <View style={styles.statCard}>
-          <Text style={styles.statLabel}>Incidents</Text>
-          <Text style={styles.statVal}>{summary?.total_incidents ?? 0}</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statLabel}>Recordings</Text>
-          <Text style={styles.statVal}>{summary?.audio_recordings ?? 0}</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statLabel}>Contacts</Text>
-          <Text style={[styles.statVal, { color: '#059669' }]}>{summary?.trusted_contacts ?? 0}</Text>
-        </View>
-      </View>
-
-      {/* Written Incident Log (with Local AI Analysis) */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Log an Incident Privately</Text>
-        <Text style={styles.meta}>
-          Write what happened in your own words. Analyzed locally by Qwen 3.5 4B when online.
-        </Text>
-        <TextInput
-          style={[styles.input, { minHeight: 76, textAlignVertical: 'top' }]}
-          multiline
-          placeholder="Describe what happened, what was said, or anything you want to remember..."
-          value={journalText}
-          onChangeText={setJournalText}
-        />
-        <TouchableOpacity
-          style={styles.smallBtn}
-          disabled={journalBusy}
-          onPress={async () => {
-            if (!journalText.trim()) return;
-            setJournalBusy(true);
-            try {
-              const res = await apiFetch<any>('/api/detection/analyze', {
-                method: 'POST',
-                body: JSON.stringify({
-                  title: `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mobile Session`,
-                  transcript: journalText,
-                  mode: safetyMode,
-                }),
-              });
-              setJournalResult(res);
-              setJournalText('');
-              setBanner(res.heart_alert_message || 'Entry saved privately to your records.');
-              await loadAll();
-            } catch (e: any) {
-              setBanner(e.message || 'Could not save incident.');
-            } finally {
-              setJournalBusy(false);
-            }
-          }}
-        >
-          <Text style={styles.smallBtnText}>{journalBusy ? 'Saving…' : 'Save Private Entry'}</Text>
-        </TouchableOpacity>
-        {journalResult?.local_ai_report && (
-          <View style={styles.transcript}>
-            <Text style={{ fontWeight: '700', color: '#0f172a', fontSize: 12 }}>
-              Local AI Report ({journalResult.local_ai_report.ai_available ? 'Online' : 'Offline'})
-            </Text>
-            <Text style={{ fontSize: 12, color: '#334155', marginTop: 4 }}>
-              {journalResult.local_ai_report.overall_summary}
-            </Text>
-          </View>
-        )}
-      </View>
-
-      {/* Abuse Frequency & Stress Pattern (Full Chart + Table + Summary) */}
-      {wellbeing && (() => {
-        const series: any[] = trendScale === 'daily' ? (wellbeing.daily_series || []) : (wellbeing.monthly_series || []);
-        const maxAbuse = Math.max(4, ...series.map((s) => (s.emotional || 0) + (s.physical || 0)));
-        const chartW = 300;
-        const chartH = 150;
-        const padL = 24;
-        const padR = 26;
-        const padT = 12;
-        const padB = 24;
-        const plotW = chartW - padL - padR;
-        const plotH = chartH - padT - padB;
-        const stepX = series.length > 1 ? plotW / (series.length - 1) : 0;
-
-        const stressPoints = series
-          .map((s, idx) => {
-            const x = series.length === 1 ? padL + plotW / 2 : padL + idx * stepX;
-            const y = padT + plotH - ((s.stress_level || 0) / 100) * plotH;
-            return `${x},${y}`;
-          })
-          .join(' ');
-
-        return (
-          <View style={styles.card}>
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>Abuse Frequency &amp; Stress Pattern</Text>
-                <Text style={styles.meta}>
-                  Tracks emotional &amp; physical incidents alongside stress—even when kept private.
-                </Text>
-              </View>
-            </View>
-
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <View style={{ flexDirection: 'row', backgroundColor: '#f3f6fa', borderRadius: 10, padding: 3 }}>
-                {(['daily', 'monthly'] as const).map((sc) => (
-                  <TouchableOpacity
-                    key={sc}
-                    onPress={() => setTrendScale(sc)}
-                    style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 8,
-                      backgroundColor: trendScale === sc ? '#ffffff' : 'transparent',
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: trendScale === sc ? '#0f172a' : '#475569', textTransform: 'capitalize' }}>
-                      {sc}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              {series.length > 0 && (
-                <TouchableOpacity
-                  onPress={() => setShowTrendTable((v) => !v)}
-                  style={styles.catPillSmall}
-                >
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#1e3a8a' }}>
-                    {showTrendTable ? 'Hide table' : 'Data table'}
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {/* Legend */}
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: '#1d4ed8' }} />
-                <Text style={{ fontSize: 11, color: '#334155' }}>Emotional</Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: '#be123c' }} />
-                <Text style={{ fontSize: 11, color: '#334155' }}>Physical</Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <View style={{ width: 12, height: 2, backgroundColor: '#0f766e' }} />
-                <Text style={{ fontSize: 11, color: '#334155' }}>Stress %</Text>
-              </View>
-            </View>
-
-            {series.length === 0 ? (
-              <Text style={styles.meta}>Record a daily check-in or incident to view frequency trends.</Text>
-            ) : (
-              <View style={{ alignItems: 'center' }}>
-                <Svg width="100%" height={chartH} viewBox={`0 0 ${chartW} ${chartH}`}>
-                  {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
-                    const y = padT + plotH * (1 - frac);
-                    return (
-                      <React.Fragment key={idx}>
-                        <Line x1={padL} y1={y} x2={chartW - padR} y2={y} stroke="#dbe4f0" strokeDasharray="3,3" strokeWidth="1" />
-                        <SvgText x={padL - 4} y={y + 3} fontSize="8" fill="#475569" textAnchor="end">
-                          {Math.round(maxAbuse * frac)}
-                        </SvgText>
-                        <SvgText x={chartW - padR + 4} y={y + 3} fontSize="8" fill="#0f766e" textAnchor="start">
-                          {Math.round(100 * frac)}
-                        </SvgText>
-                      </React.Fragment>
-                    );
-                  })}
-
-                  {series.map((s, idx) => {
-                    const x = series.length === 1 ? padL + plotW / 2 : padL + idx * stepX;
-                    const barW = Math.min(18, Math.max(8, plotW / Math.max(series.length * 2, 4)));
-                    const emotH = ((s.emotional || 0) / maxAbuse) * plotH;
-                    const physH = ((s.physical || 0) / maxAbuse) * plotH;
-                    const emotY = padT + plotH - emotH;
-                    const physY = emotY - physH;
-                    return (
-                      <React.Fragment key={s.period}>
-                        {emotH > 0 && (
-                          <Rect x={x - barW / 2} y={emotY} width={barW} height={emotH} fill="#1d4ed8" rx={2} />
-                        )}
-                        {physH > 0 && (
-                          <Rect x={x - barW / 2} y={physY} width={barW} height={physH} fill="#be123c" rx={2} />
-                        )}
-                        {(idx === 0 || idx === series.length - 1 || series.length <= 5) && (
-                          <SvgText x={x} y={chartH - 6} fontSize="8" fill="#475569" textAnchor="middle">
-                            {s.period.slice(-5)}
-                          </SvgText>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
-
-                  {series.length > 1 && (
-                    <Polyline fill="none" stroke="#0f766e" strokeWidth="2" points={stressPoints} />
-                  )}
-                  {series.map((s, idx) => {
-                    const x = series.length === 1 ? padL + plotW / 2 : padL + idx * stepX;
-                    const y = padT + plotH - ((s.stress_level || 0) / 100) * plotH;
-                    return <Circle key={`dot-${s.period}`} cx={x} cy={y} r={3.5} fill="#ffffff" stroke="#0f766e" strokeWidth="2" />;
-                  })}
-                </Svg>
-              </View>
-            )}
-
-            {showTrendTable && series.length > 0 && (
-              <View style={{ borderWidth: 1, borderColor: '#dbe4f0', borderRadius: 10, overflow: 'hidden' }}>
-                <View style={{ flexDirection: 'row', backgroundColor: '#f3f6fa', padding: 8 }}>
-                  <Text style={{ flex: 1.4, fontSize: 11, fontWeight: '700', color: '#0f172a' }}>Period</Text>
-                  <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#0f172a' }}>Emot.</Text>
-                  <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#0f172a' }}>Phys.</Text>
-                  <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#0f172a' }}>Stress</Text>
-                </View>
-                {series.map((row) => (
-                  <View key={row.period} style={{ flexDirection: 'row', padding: 8, borderTopWidth: 1, borderTopColor: '#e2e8f0' }}>
-                    <Text style={{ flex: 1.4, fontSize: 11, color: '#334155' }}>{row.period}</Text>
-                    <Text style={{ flex: 1, fontSize: 11, color: '#1d4ed8', fontWeight: '600' }}>{row.emotional}</Text>
-                    <Text style={{ flex: 1, fontSize: 11, color: '#be123c', fontWeight: '600' }}>{row.physical}</Text>
-                    <Text style={{ flex: 1, fontSize: 11, color: '#0f766e', fontWeight: '600' }}>{row.stress_level}%</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            <View style={styles.statsGrid}>
-              <View style={styles.statCard}>
-                <Text style={styles.statLabel}>Emotional</Text>
-                <Text style={[styles.statVal, { color: '#1d4ed8' }]}>{wellbeing.breakdown?.emotional_count ?? 0}</Text>
-              </View>
-              <View style={styles.statCard}>
-                <Text style={styles.statLabel}>Physical</Text>
-                <Text style={[styles.statVal, { color: '#be123c' }]}>{wellbeing.breakdown?.physical_count ?? 0}</Text>
-              </View>
-              <View style={styles.statCard}>
-                <Text style={styles.statLabel}>Private</Text>
-                <Text style={[styles.statVal, { color: '#0f172a' }]}>{wellbeing.breakdown?.private_unreported_count ?? 0}</Text>
-              </View>
-              <View style={styles.statCard}>
-                <Text style={styles.statLabel}>Avg Stress</Text>
-                <Text style={[styles.statVal, { color: '#0f766e' }]}>{wellbeing.breakdown?.avg_stress ?? 0}%</Text>
-              </View>
-            </View>
-            {wellbeing.pattern_warning ? (
-              <Text style={{ fontSize: 12, color: '#1e3a8a', backgroundColor: '#eff6ff', padding: 10, borderRadius: 10 }}>
-                {wellbeing.pattern_warning}
-              </Text>
-            ) : null}
-          </View>
-        );
-      })()}
-
-      {/* Safety Session Controls */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Safety Monitoring Session</Text>
-        <View style={styles.modeRow}>
-          <TouchableOpacity
-            style={[styles.modeBtn, safetyMode === 'silent' && styles.modeBtnActive]}
-            onPress={() => { setSafetyMode('silent'); setSirenActive(false); }}
-          >
-            <VolumeX size={16} color={safetyMode === 'silent' ? '#fff' : '#581c87'} />
-            <Text style={[styles.modeText, safetyMode === 'silent' && { color: '#fff' }]}>Silent Mode</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.modeBtn, safetyMode === 'siren' && { backgroundColor: '#e11d48', borderColor: '#e11d48' }]}
-            onPress={activateSiren}
-          >
-            <Volume2 size={16} color={safetyMode === 'siren' ? '#fff' : '#e11d48'} />
-            <Text style={[styles.modeText, safetyMode === 'siren' && { color: '#fff' }]}>Siren Mode</Text>
-          </TouchableOpacity>
-        </View>
-
-        {sirenActive && (
-          <View style={styles.sirenBanner}>
-            <Text style={styles.sirenText}>SIREN ACTIVE (Simulated)</Text>
-            <TouchableOpacity onPress={() => setSirenActive(false)}>
-              <Text style={styles.sirenStop}>Stop</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        <TouchableOpacity
-          style={[styles.recordBtn, isRecording && { backgroundColor: '#e11d48' }]}
-          onPress={isRecording ? stopRecording : startRecording}
-        >
-          {isRecording ? <Square size={18} color="#fff" /> : <Mic size={18} color="#fff" />}
-          <Text style={styles.recordBtnText}>
-            {isRecording ? `Stop Recording (00:${String(recordSeconds).padStart(2, '0')})` : 'Start Authorized Recording'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-    </ScrollView>
-  );
-
-  const HistoryScreen = () => {
-    const q = recordSearch.trim().toLowerCase();
-    const filteredIncidents = incidents.filter(
-      (i) =>
-        (recordFilter === 'all' || i.incident_type === recordFilter) &&
-        (!q ||
-          i.description.toLowerCase().includes(q) ||
-          (i.detected_phrases && i.detected_phrases.toLowerCase().includes(q)))
-    );
-    return (
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.pageTitle}>Records &amp; Evidence</Text>
-        <TextInput
-          style={[styles.input, { backgroundColor: '#fff' }]}
-          placeholder="Search entries or phrases..."
-          value={recordSearch}
-          onChangeText={setRecordSearch}
-        />
-        <View style={{ flexDirection: 'row', gap: 6 }}>
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'psychological', label: 'Emotional' },
-              { id: 'physical', label: 'Physical' },
-            ] as const
-          ).map((f) => (
-            <TouchableOpacity
-              key={f.id}
-              onPress={() => setRecordFilter(f.id)}
-              style={[
-                styles.catPillSmall,
-                recordFilter === f.id && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
-              ]}
-            >
-              <Text style={{ fontSize: 12, fontWeight: '600', color: recordFilter === f.id ? '#fff' : '#334155' }}>
-                {f.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {filteredIncidents.map((inc) => (
-          <View key={inc.incident_id} style={styles.card}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.badge}>{inc.incident_type.toUpperCase()}</Text>
-              <TouchableOpacity onPress={async () => { await apiFetch(`/api/incidents/${inc.incident_id}`, { method: 'DELETE' }); loadAll(); }}>
-                <Trash2 size={16} color="#94a3b8" />
-              </TouchableOpacity>
-            </View>
-            <Text style={styles.meta}>{inc.incident_date} • {inc.incident_time} • {inc.reporting_status}</Text>
-            <Text style={styles.cardBody}>{inc.description}</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {inc.reporting_status === 'private' && (
-                <TouchableOpacity
-                  style={styles.smallBtn}
-                  onPress={async () => {
-                    const r = await apiFetch<any>(`/api/reports/${inc.incident_id}/submit`, { method: 'POST' });
-                    setBanner(`${r.submission_reference}: ${r.notice}`);
-                    loadAll();
-                  }}
-                >
-                  <Text style={styles.smallBtnText}>Submit Official Report (Demo)</Text>
-                </TouchableOpacity>
-              )}
-              {inc.incident_type === 'physical' && (
-                <TouchableOpacity
-                  style={[styles.smallBtn, { backgroundColor: '#be123c' }]}
-                  onPress={async () => {
-                    const r = await apiFetch<any>(`/api/contacts/notify-emergency?incident_id=${inc.incident_id}`, { method: 'POST' });
-                    setBanner(`${r.note} (${r.notified.length} contact(s) queued)`);
-                  }}
-                >
-                  <Text style={styles.smallBtnText}>Notify Contacts (Simulated)</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          </View>
-        ))}
-
-        {reports.length > 0 && (
-          <>
-            <Text style={[styles.pageTitle, { marginTop: 8 }]}>Prepared &amp; Submitted Reports</Text>
-            {reports.map((rep) => (
-              <View key={rep.report_id} style={styles.card}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.cardTitle}>{rep.submission_reference}</Text>
-                  <Text style={styles.badge}>{rep.submission_status}</Text>
-                </View>
-                <Text style={styles.meta}>{rep.incident_date} {rep.incident_time} • {rep.incident_type}</Text>
-                <Text style={styles.cardBody}>{rep.description}</Text>
-              </View>
-            ))}
-          </>
-        )}
-      </ScrollView>
-    );
-  };
-
-  const RecordingsScreen = () => (
-    <ScrollView contentContainerStyle={styles.scroll}>
-      <Text style={styles.pageTitle}>Audio Recordings</Text>
-      {recordings.map((rec) => (
-        <View key={rec.recording_id} style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.cardTitle}>{rec.title}</Text>
-            <TouchableOpacity onPress={async () => { await apiFetch(`/api/recordings/${rec.recording_id}`, { method: 'DELETE' }); loadAll(); }}>
-              <Trash2 size={16} color="#94a3b8" />
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.meta}>{rec.recording_date} • {rec.recording_time} • {rec.duration}</Text>
-          <Text style={styles.transcript}>{rec.transcription || 'No transcript.'}</Text>
-          <TouchableOpacity style={styles.playBtn} onPress={() => setBanner(`Playing ${rec.title}`)}>
-            <Play size={14} color="#7e22ce" />
-            <Text style={styles.playText}>Play Audio</Text>
-          </TouchableOpacity>
-        </View>
-      ))}
-    </ScrollView>
-  );
-
-  const askMobileCoach = async (q: string) => {
+  const askCoach = async (q: string) => {
     if (!q.trim()) return;
     setCoachBusy(true);
     try {
@@ -957,271 +474,904 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       setCoachReply(res);
       setCoachQuestion('');
     } catch (e: any) {
-      setBanner(e.message || 'Unable to reach Malaysia AI Guide.');
+      setBanner(e.message || 'Unable to reach Malaysia Support Guide.');
     } finally {
       setCoachBusy(false);
     }
   };
 
-  const SupportScreen = () => (
+  // --- 1. HOME SCREEN ---
+  const renderHomeScreen = ({ navigation }: any) => (
     <ScrollView contentContainerStyle={styles.scroll}>
-      <Text style={styles.pageTitle}>Malaysia AI Support Guide</Text>
+      {/* Primary Private Dispatch Card */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>
-          {(coachReply || wellbeing?.ai_guidance)?.headline || 'Private Malaysia Support Guide'}
-        </Text>
-        <Text style={styles.cardBody}>
-          {(coachReply || wellbeing?.ai_guidance)?.custom_reply ||
-            (coachReply || wellbeing?.ai_guidance)?.summary ||
-            'Ask a question below for confidential, Malaysia-grounded guidance.'}
-        </Text>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-          {['My partner says I am overreacting', 'I am not ready to report to police'].map((qp) => (
-            <TouchableOpacity
-              key={qp}
-              style={styles.catPillSmall}
-              disabled={coachBusy}
-              onPress={() => askMobileCoach(qp)}
-            >
-              <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e3a8a' }}>{qp}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TextInput
-            style={[styles.input, { flex: 1 }]}
-            placeholder="Ask your private Malaysia guide..."
-            value={coachQuestion}
-            onChangeText={setCoachQuestion}
-          />
-          <TouchableOpacity
-            style={styles.talianBtn}
-            disabled={coachBusy}
-            onPress={() => askMobileCoach(coachQuestion)}
-          >
-            <Text style={styles.smallBtnText}>{coachBusy ? '...' : 'Ask'}</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <Text style={[styles.pageTitle, { marginTop: 8 }]}>Malaysian Support &amp; Helplines</Text>
-      {MALAYSIA_HELPLINES.map((h) => (
-        <View key={h.name} style={styles.card}>
-          <Text style={styles.badge}>{h.category}</Text>
-          <Text style={styles.cardTitle}>{h.name}</Text>
-          <Text style={styles.meta}>{h.note}</Text>
-          <TouchableOpacity style={styles.callBtn} onPress={() => Linking.openURL(`tel:${h.phone.replace(/\s+/g, '')}`)}>
-            <Phone size={14} color="#fff" />
-            <Text style={styles.smallBtnText}>Call {h.phone}</Text>
-          </TouchableOpacity>
-        </View>
-      ))}
-      <Text style={[styles.pageTitle, { marginTop: 12 }]}>Supportive Messages</Text>
-      <View style={{ flexDirection: 'row', gap: 6 }}>
-        {(['all', 'saved'] as const).map((f) => (
-          <TouchableOpacity
-            key={f}
-            onPress={() => setMsgFilter(f)}
-            style={[styles.catPillSmall, msgFilter === f && { backgroundColor: '#0f766e', borderColor: '#0f766e' }]}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '600', color: msgFilter === f ? '#fff' : '#334155', textTransform: 'capitalize' }}>
-              {f}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-      {messages
-        .filter((m) => msgFilter === 'all' || m.is_saved)
-        .map((m) => (
-          <View key={m.message_id} style={[styles.card, styles.rowBetween]}>
-            <Text style={[styles.cardBody, { flex: 1 }]}>"{m.message_content}"</Text>
-            <TouchableOpacity onPress={async () => { await apiFetch(`/api/supportive-messages/${m.message_id}/toggle-save`, { method: 'POST' }); loadAll(); }}>
-              <Bookmark size={18} color={m.is_saved ? '#1d4ed8' : '#94a3b8'} />
-            </TouchableOpacity>
-          </View>
-        ))}
-
-      <Text style={[styles.pageTitle, { marginTop: 12 }]}>Understanding Abuse (Malaysia &amp; Global)</Text>
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>It Can Happen to Anyone</Text>
-        <Text style={styles.cardBody}>
-          Abuse is not always physical—psychological and emotional abuse can remain hidden for a long time. Novelist treats victims of all genders equally.
-        </Text>
-        <Text style={styles.meta}>
-          PDRM/DOSM Malaysia Reported Cases: 2023 (5,507) · 2024 (7,116) · 2025 (7,391) · 2026 Jan–Aug (5,278). WHO Global Lifetime IPV: 31.6%.
-        </Text>
-      </View>
-    </ScrollView>
-  );
-
-  const BandScreen = () => (
-    <ScrollView contentContainerStyle={styles.scroll}>
-      <Text style={styles.pageTitle}>Novelist Safety Band (BLE)</Text>
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.cardTitle}>
-            {bandMode === 'real' ? 'Real Device Mode (BLE)' : 'Simulation Mode'}
-          </Text>
-          <Text style={styles.badge}>
-            {bandConnected ? 'CONNECTED' : bandMode === 'simulation' ? 'VIRTUAL READY' : 'DISCONNECTED'}
-          </Text>
-        </View>
-        <Text style={styles.meta}>
-          Battery: {bandBattery}% • Foreground BLE &amp; Microphone Gateway
-        </Text>
-        <Text style={styles.cardBody}>
-          Native BLE requires an Expo Development Build with react-native-ble-plx. Simulation controls below trigger the exact same mobile recording (expo-av) and backend IoT workflows.
-        </Text>
+        <Text style={styles.heroTitleDark}>You are in a safe space, {user.name}. Log what happened when ready.</Text>
+        <Text style={styles.meta}>Everything recorded here stays isolated to your private account.</Text>
         <View style={styles.modeRow}>
-          <TouchableOpacity style={styles.smallBtn} onPress={scanForHardwareBands} disabled={bandScanning}>
-            <Text style={styles.smallBtnText}>{bandScanning ? 'Scanning BLE…' : 'Scan ESP32 Band'}</Text>
-          </TouchableOpacity>
-          {bandConnected && (
-            <TouchableOpacity
-              style={[styles.smallBtn, { backgroundColor: '#be123c' }]}
-              onPress={async () => {
-                await bleGatewayRef.current?.disconnect();
-                setBandConnected(false);
-                appendBandLog('Disconnected manually.');
-              }}
-            >
-              <Text style={styles.smallBtnText}>Disconnect</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-        {scannedBands.map((b) => (
-          <TouchableOpacity key={b.id} style={styles.playBtn} onPress={() => connectHardwareBand(b)}>
-            <Bluetooth size={14} color="#7e22ce" />
-            <Text style={styles.playText}>Pair {b.name} ({b.rssi ?? '--'} dBm)</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Simulate Band Events on Phone</Text>
-        <View style={{ gap: 8 }}>
           <TouchableOpacity
-            style={styles.recordBtn}
-            onPress={() => handleBandEvent({ evt: 'RECORD_TOGGLE' }, 'simulation')}
+            style={styles.primaryBtn}
+            onPress={() => {
+              setSafetyTab('monitor');
+              setLogMode('journal');
+              navigation.navigate('Safety');
+            }}
           >
-            <Mic size={16} color="#fff" />
-            <Text style={styles.recordBtnText}>
-              {isRecording ? 'Band Button: Stop & Upload Recording' : 'Band Button: Start Native Recording'}
-            </Text>
+            <Plus size={15} color="#fff" />
+            <Text style={styles.btnTxtWhite}>Log Incident</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.recordBtn, { backgroundColor: '#be123c' }]}
-            onPress={() => handleBandEvent({ evt: 'SOS_HOLD_3S' }, 'simulation')}
+            style={styles.tintBtn}
+            onPress={() => {
+              setSafetyTab('monitor');
+              setLogMode('voice');
+              navigation.navigate('Safety');
+            }}
           >
-            <Text style={styles.recordBtnText}>Band Button: Hold SOS (3s)</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.recordBtn, { backgroundColor: '#ea580c' }]}
-            onPress={() => handleBandEvent({ evt: 'FALL_POSSIBLE', peak_g: 3.4, tilt_deg: 76 }, 'simulation')}
-          >
-            <Text style={styles.recordBtnText}>Band IMU: Simulate Possible Fall</Text>
+            <Mic size={15} color="#1e3a8a" />
+            <Text style={styles.btnTxtBlue}>Voice Note</Text>
           </TouchableOpacity>
         </View>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Recent Band Activity</Text>
-        {bandLog.length === 0 ? (
-          <Text style={styles.meta}>No band events yet.</Text>
-        ) : (
-          bandLog.map((line, i) => (
-            <Text key={i} style={styles.meta}>{line}</Text>
-          ))
-        )}
-      </View>
-    </ScrollView>
-  );
-
-  const ProfileScreen = () => (
-    <ScrollView contentContainerStyle={styles.scroll}>
-      <Text style={styles.pageTitle}>Trusted Contacts</Text>
-      <View style={styles.card}>
-        <TextInput style={styles.input} placeholder="Contact Name" value={contactName} onChangeText={setContactName} />
-        <TextInput style={styles.input} placeholder="Phone (+60...)" value={contactPhone} onChangeText={setContactPhone} keyboardType="phone-pad" />
-        <TouchableOpacity
-          style={styles.smallBtn}
-          onPress={async () => {
-            if (!contactName || !contactPhone) return;
-            await apiFetch('/api/contacts', {
-              method: 'POST',
-              body: JSON.stringify({ contact_name: contactName, phone_number: contactPhone, relationship: 'Friend' }),
-            });
-            setContactName('');
-            setContactPhone('');
-            loadAll();
-          }}
-        >
-          <Text style={styles.smallBtnText}>Add Trusted Contact</Text>
+        <TouchableOpacity style={styles.bandLaunchBtn} onPress={() => navigation.navigate('Band')}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Watch size={16} color="#38bdf8" />
+            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Novelist Safety Band (IoT &amp; Wearable)</Text>
+          </View>
+          <Text style={{ color: '#93c5fd', fontSize: 12, fontWeight: '700' }}>Open →</Text>
         </TouchableOpacity>
       </View>
+
+      {/* Talian Kasih 15999 Strip */}
+      <View style={styles.talianStrip}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.talianTitle}>Talian Kasih · 24/7</Text>
+          <Text style={styles.talianSub}>Free, confidential Malaysia support</Text>
+        </View>
+        <TouchableOpacity
+          style={{ paddingHorizontal: 8, paddingVertical: 6 }}
+          onPress={() => {
+            setSupportTab('helplines');
+            navigation.navigate('Support');
+          }}
+        >
+          <Text style={{ fontSize: 11, fontWeight: '700', color: '#0f766e' }}>All Helplines</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.talianBtn} onPress={() => Linking.openURL('tel:15999')}>
+          <Phone size={14} color="#fff" />
+          <Text style={styles.btnTxtWhite}>15999</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Supportive Daily Message */}
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Heart size={15} color="#0f766e" fill="#99f6e4" />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f766e' }}>A Gentle Reminder</Text>
+          </View>
+          <TouchableOpacity onPress={pickDailyMessage} hitSlop={8}>
+            <RefreshCw size={15} color="#475569" />
+          </TouchableOpacity>
+        </View>
+        <Text style={{ fontSize: 16, fontWeight: '500', color: '#0f172a', lineHeight: 23 }}>"{dailyMessage}"</Text>
+      </View>
+
+      {/* 5-Heart Wellbeing Shield */}
       {wellbeing && (
+        <>
+          <View style={styles.card}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.cardTitle}>Safety &amp; Wellbeing Shield</Text>
+              <Text style={styles.badge}>
+                {wellbeing.hearts_remaining} / {wellbeing.hearts_max} Hearts
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {Array.from({ length: wellbeing.hearts_max }).map((_, idx) => {
+                const intact = idx < wellbeing.hearts_remaining;
+                return (
+                  <View
+                    key={idx}
+                    style={{
+                      width: 36,
+                      height: 36,
+                      borderRadius: 18,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: intact ? '#f0fdfa' : wellbeing.hearts_remaining === 0 ? '#fff1f2' : '#f3f6fa',
+                    }}
+                  >
+                    <Heart
+                      size={18}
+                      color={intact ? '#0f766e' : wellbeing.hearts_remaining === 0 ? '#be123c' : '#64748b'}
+                      fill={intact ? '#0f766e' : 'none'}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+            <Text style={styles.meta}>
+              Emotional (-0.5), physical (-1.5), and high stress step hearts down; calmer check-ins restore them.
+            </Text>
+            <View style={styles.rowBetween}>
+              <Text style={styles.meta}>
+                Auto-alert at 0 hearts: <Text style={{ fontWeight: '700', color: '#0f172a' }}>{wellbeing.auto_alert_on_zero_hearts ? 'Enabled' : 'Off'}</Text>
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setSafetyTab('contacts');
+                  navigation.navigate('Safety');
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1d4ed8' }}>Manage</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <AbuseFrequencyChartMobile wellbeing={wellbeing} />
+
+          {/* Daily Stress & Mood Check-In */}
+          <View style={styles.card}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.cardTitle}>Daily Stress &amp; Mood Check-In</Text>
+              <TouchableOpacity style={styles.chipBtn} onPress={() => setCheckinOpen((v) => !v)}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#1e3a8a' }}>
+                  {checkinOpen ? 'Hide' : 'Check In Today'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            {checkinOpen && (
+              <View style={{ gap: 10 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {(['calm', 'hopeful', 'anxious', 'overwhelmed', 'hurt'] as const).map((m) => (
+                    <TouchableOpacity
+                      key={m}
+                      onPress={() => setCheckinMood(m)}
+                      style={[styles.chipBtn, checkinMood === m && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' }]}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: checkinMood === m ? '#fff' : '#334155', textTransform: 'capitalize' }}>
+                        {m}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.meta}>Stress Level: {checkinStress}%</Text>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {[20, 40, 60, 80, 100].map((val) => (
+                      <TouchableOpacity
+                        key={val}
+                        onPress={() => setCheckinStress(val)}
+                        style={[styles.chipBtn, checkinStress === val && { backgroundColor: '#0f766e', borderColor: '#0f766e' }]}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: checkinStress === val ? '#fff' : '#334155' }}>
+                          {val}%
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+                <TextInput
+                  style={styles.input}
+                  placeholder="How was your day? (Optional)"
+                  value={checkinNote}
+                  onChangeText={setCheckinNote}
+                />
+                <TouchableOpacity
+                  style={styles.smallBtn}
+                  onPress={async () => {
+                    try {
+                      const res = await apiFetch<any>('/api/wellbeing/checkin', {
+                        method: 'POST',
+                        body: JSON.stringify({ mood: checkinMood, stress_level: checkinStress, reflection_note: checkinNote }),
+                      });
+                      setWellbeing(res);
+                      setCheckinNote('');
+                      setCheckinOpen(false);
+                      setBanner(res.heart_alert_message || 'Daily check-in saved.');
+                    } catch (e: any) {
+                      setBanner(e.message || 'Could not save check-in.');
+                    }
+                  }}
+                >
+                  <Text style={styles.btnTxtWhite}>Save Daily Check-In</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          {/* Malaysia Support Guide Card */}
+          <View style={styles.card}>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f766e' }}>
+              Malaysia Support Guide · {wellbeing.ai_guidance?.headline}
+            </Text>
+            <Text style={styles.meta}>{wellbeing.ai_guidance?.summary}</Text>
+            <TouchableOpacity
+              style={styles.talianBtn}
+              onPress={() => {
+                setSupportTab('ai_guide');
+                navigation.navigate('Support');
+              }}
+            >
+              <Bot size={14} color="#fff" />
+              <Text style={styles.btnTxtWhite}>Open AI Guide</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      )}
+
+      {/* Recent Entries (Top 3) */}
+      {summary && (
         <View style={styles.card}>
           <View style={styles.rowBetween}>
-            <Text style={styles.cardTitle}>
-              Auto-Alert at 0 Hearts: {wellbeing.auto_alert_on_zero_hearts ? 'Enabled' : 'Off'}
-            </Text>
+            <Text style={styles.cardTitle}>Recent Entries</Text>
             <TouchableOpacity
-              style={styles.catPillSmall}
-              onPress={async () => {
-                const res = await apiFetch<any>('/api/wellbeing/settings', {
-                  method: 'PATCH',
-                  body: JSON.stringify({ auto_alert_on_zero_hearts: !wellbeing.auto_alert_on_zero_hearts }),
-                });
-                setWellbeing(res);
+              onPress={() => {
+                setRecordsTab('history');
+                navigation.navigate('Records');
               }}
             >
               <Text style={{ fontSize: 12, fontWeight: '700', color: '#1d4ed8' }}>
-                {wellbeing.auto_alert_on_zero_hearts ? 'Turn Off' : 'Enable'}
+                View all ({summary.total_incidents})
               </Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.meta}>
-            When enabled, reaching 0/5 hearts queues simulated alerts to non-excluded trusted contacts.
-          </Text>
+          {(summary.recent_incidents || []).slice(0, 3).map((inc: any) => (
+            <View key={inc.incident_id} style={styles.subCard}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.badge}>{inc.incident_type.toUpperCase()}</Text>
+                <Text style={styles.meta}>{inc.incident_date} • {inc.incident_time}</Text>
+              </View>
+              <Text style={styles.cardBody}>{inc.description}</Text>
+            </View>
+          ))}
         </View>
       )}
-      {contacts.map((c) => (
-        <View key={c.contact_id} style={styles.card}>
-          <View style={styles.rowBetween}>
-            <View>
-              <Text style={styles.cardTitle}>{c.contact_name}</Text>
-              <Text style={styles.meta}>{c.relationship} • {c.phone_number}</Text>
-              {c.exclude_abuser_linked === 1 && (
-                <Text style={{ fontSize: 11, color: '#be123c', fontWeight: '600', marginTop: 2 }}>
-                  Excluded from emergency alerts
-                </Text>
-              )}
+    </ScrollView>
+  );
+
+  // --- 2. RECORDS SCREEN (History / Trends / Audio / Reports) ---
+  const renderRecordsScreen = () => {
+    const q = recordSearch.trim().toLowerCase();
+    const filtered = incidents.filter(
+      (i) =>
+        (recordFilter === 'all' || i.incident_type === recordFilter) &&
+        (!q || i.description.toLowerCase().includes(q) || (i.detected_phrases && i.detected_phrases.toLowerCase().includes(q)))
+    );
+
+    return (
+      <ScrollView contentContainerStyle={styles.scroll}>
+        <Text style={styles.pageTitle}>Records &amp; Evidence</Text>
+        <View style={styles.segRow}>
+          {(
+            [
+              { id: 'history', label: 'History' },
+              { id: 'trends', label: 'Trends' },
+              { id: 'audio', label: 'Audio' },
+              { id: 'reports', label: 'Reports' },
+            ] as const
+          ).map((sub) => (
+            <TouchableOpacity
+              key={sub.id}
+              onPress={() => setRecordsTab(sub.id)}
+              style={[styles.segBtn, recordsTab === sub.id && styles.segBtnActiveBlue]}
+            >
+              <Text style={[styles.segTxt, recordsTab === sub.id && { color: '#fff' }]}>{sub.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {recordsTab === 'trends' && wellbeing && <AbuseFrequencyChartMobile wellbeing={wellbeing} />}
+
+        {recordsTab === 'history' && (
+          <View style={{ gap: 10 }}>
+            <TextInput
+              style={[styles.input, { backgroundColor: '#fff' }]}
+              placeholder="Search entries or phrases..."
+              value={recordSearch}
+              onChangeText={setRecordSearch}
+            />
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'psychological', label: 'Emotional' },
+                  { id: 'physical', label: 'Physical' },
+                ] as const
+              ).map((f) => (
+                <TouchableOpacity
+                  key={f.id}
+                  onPress={() => setRecordFilter(f.id)}
+                  style={[styles.chipBtn, recordFilter === f.id && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: recordFilter === f.id ? '#fff' : '#334155' }}>
+                    {f.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
             </View>
-            <TouchableOpacity onPress={async () => { await apiFetch(`/api/contacts/${c.contact_id}`, { method: 'DELETE' }); loadAll(); }}>
-              <Trash2 size={16} color="#94a3b8" />
+            {filtered.map((inc) => (
+              <View key={inc.incident_id} style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.badge}>{inc.incident_type.toUpperCase()}</Text>
+                  <TouchableOpacity
+                    onPress={() =>
+                      Alert.alert('Delete Entry?', 'Remove this incident from your private records?', [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Delete',
+                          style: 'destructive',
+                          onPress: async () => {
+                            await apiFetch(`/api/incidents/${inc.incident_id}`, { method: 'DELETE' });
+                            loadAll();
+                          },
+                        },
+                      ])
+                    }
+                  >
+                    <Trash2 size={16} color="#64748b" />
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.meta}>{inc.incident_date} • {inc.incident_time} • {inc.reporting_status}</Text>
+                <Text style={styles.cardBody}>{inc.description}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {inc.reporting_status === 'private' && (
+                    <TouchableOpacity
+                      style={styles.smallBtn}
+                      onPress={async () => {
+                        const r = await apiFetch<any>(`/api/reports/${inc.incident_id}/submit`, { method: 'POST' });
+                        setBanner(`${r.submission_reference}: ${r.notice}`);
+                        loadAll();
+                      }}
+                    >
+                      <Text style={styles.btnTxtWhite}>Submit Official Report (Demo)</Text>
+                    </TouchableOpacity>
+                  )}
+                  {inc.incident_type === 'physical' && (
+                    <TouchableOpacity
+                      style={[styles.smallBtn, { backgroundColor: '#be123c' }]}
+                      onPress={async () => {
+                        const r = await apiFetch<any>(`/api/contacts/notify-emergency?incident_id=${inc.incident_id}`, { method: 'POST' });
+                        setBanner(`${r.note} (${r.notified.length} contact(s) queued)`);
+                      }}
+                    >
+                      <Text style={styles.btnTxtWhite}>Notify Contacts (Simulated)</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {recordsTab === 'audio' && (
+          <View style={{ gap: 10 }}>
+            {recordings.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.meta}>No audio recordings saved yet.</Text>
+              </View>
+            ) : (
+              recordings.map((rec) => (
+                <View key={rec.recording_id} style={styles.card}>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.cardTitle}>{rec.title}</Text>
+                    <TouchableOpacity
+                      onPress={async () => {
+                        await apiFetch(`/api/recordings/${rec.recording_id}`, { method: 'DELETE' });
+                        loadAll();
+                      }}
+                    >
+                      <Trash2 size={16} color="#64748b" />
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={styles.meta}>{rec.recording_date} • {rec.recording_time} • {rec.duration}</Text>
+                  <Text style={styles.transcript}>{rec.transcription || 'No transcript available.'}</Text>
+                  <TouchableOpacity
+                    style={styles.chipBtn}
+                    onPress={() => setBanner(`Audio file reference: ${rec.file_reference} (${rec.recording_status})`)}
+                  >
+                    <Play size={13} color="#1d4ed8" />
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: '#1d4ed8' }}>Status: {rec.recording_status}</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+
+        {recordsTab === 'reports' && (
+          <View style={{ gap: 10 }}>
+            {reports.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.meta}>No reports prepared or submitted yet.</Text>
+              </View>
+            ) : (
+              reports.map((rep) => (
+                <View key={rep.report_id} style={styles.card}>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.cardTitle}>{rep.submission_reference}</Text>
+                    <Text style={styles.badge}>{rep.submission_status}</Text>
+                  </View>
+                  <Text style={styles.meta}>
+                    Victim: {rep.victim_name} • {rep.incident_date} {rep.incident_time} • {rep.incident_type}
+                  </Text>
+                  <Text style={styles.cardBody}>{rep.description}</Text>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+      </ScrollView>
+    );
+  };
+
+  // --- 3. SUPPORT SCREEN (Helplines / AI Guide / Messages / Learn) ---
+  const renderSupportScreen = () => {
+    const activeGuidance = coachReply || wellbeing?.ai_guidance;
+    return (
+      <ScrollView contentContainerStyle={styles.scroll}>
+        <Text style={styles.pageTitle}>Support &amp; Helplines</Text>
+        <View style={styles.segRow}>
+          {(
+            [
+              { id: 'helplines', label: 'Helplines' },
+              { id: 'ai_guide', label: 'AI Guide' },
+              { id: 'messages', label: 'Messages' },
+              { id: 'learn', label: 'Learn' },
+            ] as const
+          ).map((sub) => (
+            <TouchableOpacity
+              key={sub.id}
+              onPress={() => setSupportTab(sub.id)}
+              style={[styles.segBtn, supportTab === sub.id && styles.segBtnActiveTeal]}
+            >
+              <Text style={[styles.segTxt, supportTab === sub.id && { color: '#fff' }]}>{sub.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {supportTab === 'helplines' && (
+          <View style={{ gap: 10 }}>
+            <View style={styles.dangerBox}>
+              <AlertTriangle size={16} color="#be123c" />
+              <Text style={{ flex: 1, fontSize: 12, color: '#be123c', lineHeight: 17 }}>
+                Immediate Danger in Malaysia: Call 999 (PDRM) or 15999 (Talian Kasih 24/7). All lines support victims of any gender.
+              </Text>
+            </View>
+            {MALAYSIA_HELPLINES.map((h) => (
+              <View key={h.name} style={styles.card}>
+                <Text style={styles.badge}>{h.category}</Text>
+                <Text style={styles.cardTitle}>{h.name}</Text>
+                <Text style={styles.meta}>{h.note}</Text>
+                <TouchableOpacity style={styles.talianBtn} onPress={() => Linking.openURL(`tel:${h.phone.replace(/\s+/g, '')}`)}>
+                  <Phone size={14} color="#fff" />
+                  <Text style={styles.btnTxtWhite}>Call {h.phone}</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {supportTab === 'ai_guide' && (
+          <View style={{ gap: 10 }}>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>{activeGuidance?.headline || 'Malaysia Support Guide'}</Text>
+              <Text style={styles.cardBody}>{activeGuidance?.summary}</Text>
+              {activeGuidance?.custom_reply ? (
+                <View style={styles.aiReplyBox}>
+                  <Text style={{ fontSize: 13, color: '#0f766e', lineHeight: 20 }}>{activeGuidance.custom_reply}</Text>
+                  {activeGuidance.ai_available && (
+                    <Text style={{ fontSize: 10, color: '#0f766e', marginTop: 6 }}>
+                      Local Agent ({activeGuidance.model_used || 'qwen3.5:4b'})
+                      {Array.isArray(activeGuidance.agent_tools_used) && activeGuidance.agent_tools_used.length > 0
+                        ? ` • Tools: ${activeGuidance.agent_tools_used.join(', ')}`
+                        : ''}
+                    </Text>
+                  )}
+                </View>
+              ) : null}
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f766e', marginTop: 4 }}>Recommended Steps in Malaysia</Text>
+              {(activeGuidance?.action_steps || []).map((st: string, i: number) => (
+                <View key={i} style={styles.subCard}>
+                  <Text style={styles.cardBody}>{st}</Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Ask Your Private Malaysia Guide</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {[
+                  'My partner says I am overreacting',
+                  'I am not ready to report to police',
+                  'What are my rights under Malaysian law?',
+                ].map((qp) => (
+                  <TouchableOpacity key={qp} style={styles.chipBtn} disabled={coachBusy} onPress={() => askCoach(qp)}>
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e3a8a' }}>{qp}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Type your question..."
+                  value={coachQuestion}
+                  onChangeText={setCoachQuestion}
+                />
+                <TouchableOpacity style={styles.talianBtn} disabled={coachBusy} onPress={() => askCoach(coachQuestion)}>
+                  <Text style={styles.btnTxtWhite}>{coachBusy ? '…' : 'Ask'}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {supportTab === 'messages' && (
+          <View style={{ gap: 10 }}>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(['all', 'saved'] as const).map((f) => (
+                <TouchableOpacity
+                  key={f}
+                  onPress={() => setMsgFilter(f)}
+                  style={[styles.chipBtn, msgFilter === f && { backgroundColor: '#0f766e', borderColor: '#0f766e' }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: msgFilter === f ? '#fff' : '#334155', textTransform: 'capitalize' }}>
+                    {f}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {messages
+              .filter((m) => msgFilter === 'all' || m.is_saved)
+              .map((m) => (
+                <View key={m.message_id} style={[styles.card, styles.rowBetween]}>
+                  <Text style={[styles.cardBody, { flex: 1 }]}>"{m.message_content}"</Text>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      await apiFetch(`/api/supportive-messages/${m.message_id}/toggle-save`, { method: 'POST' });
+                      loadAll();
+                    }}
+                  >
+                    <Bookmark size={18} color={m.is_saved ? '#1d4ed8' : '#94a3b8'} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+          </View>
+        )}
+
+        {supportTab === 'learn' && (
+          <View style={{ gap: 10 }}>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Understanding Abuse: It Can Happen to Anyone</Text>
+              <Text style={styles.cardBody}>
+                Abuse is not always visible. Physical injuries may be easier to recognize, but psychological and emotional abuse can remain hidden for a long time. Victims of any gender—women and men—deserve support without judgment.
+              </Text>
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Malaysia Domestic Violence Statistics</Text>
+              <Text style={styles.meta}>Official reported police cases (PDRM / DOSM / KPWKM, 2023–Aug 2026*).</Text>
+              <MalaysiaTrendChartMobile />
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Global IPV (WHO) &amp; Male Victimization</Text>
+              <Text style={styles.cardBody}>
+                31.6% lifetime IPV or non-partner sexual violence (Women 15+, WHO). Reliable disaggregated data for male victims is limited due to underreporting and stigma—Novelist treats every user equally.
+              </Text>
+            </View>
+          </View>
+        )}
+      </ScrollView>
+    );
+  };
+
+  // --- 4. SAFETY SCREEN (Monitor & Log / Trusted Contacts) ---
+  const renderSafetyScreen = () => (
+    <ScrollView contentContainerStyle={styles.scroll}>
+      <Text style={styles.pageTitle}>Safety &amp; Logging</Text>
+      <View style={styles.segRow}>
+        {(
+          [
+            { id: 'monitor', label: 'Monitor & Log' },
+            { id: 'contacts', label: 'Trusted Contacts' },
+          ] as const
+        ).map((sub) => (
+          <TouchableOpacity
+            key={sub.id}
+            onPress={() => setSafetyTab(sub.id)}
+            style={[styles.segBtn, safetyTab === sub.id && styles.segBtnActiveBlue]}
+          >
+            <Text style={[styles.segTxt, safetyTab === sub.id && { color: '#fff' }]}>{sub.label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {safetyTab === 'monitor' ? (
+        <View style={{ gap: 12 }}>
+          <View style={styles.segRow}>
+            <TouchableOpacity
+              onPress={() => setLogMode('journal')}
+              style={[styles.segBtn, logMode === 'journal' && styles.segBtnActiveBlue]}
+            >
+              <Text style={[styles.segTxt, logMode === 'journal' && { color: '#fff' }]}>Written Incident Log</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setLogMode('voice')}
+              style={[styles.segBtn, logMode === 'voice' && styles.segBtnActiveBlue]}
+            >
+              <Text style={[styles.segTxt, logMode === 'voice' && { color: '#fff' }]}>Voice Note &amp; Mode</Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity
-            style={styles.catPillSmall}
-            onPress={async () => {
-              await apiFetch(`/api/contacts/${c.contact_id}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ exclude_abuser_linked: c.exclude_abuser_linked !== 1 }),
-              });
-              loadAll();
-            }}
-          >
-            <Text style={{ fontSize: 11, fontWeight: '600', color: '#334155' }}>
-              {c.exclude_abuser_linked === 1 ? 'Include in emergency alerts' : 'Exclude from emergency alerts'}
-            </Text>
-          </TouchableOpacity>
+
+          {logMode === 'journal' ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Log an Incident Privately</Text>
+              <Text style={styles.meta}>Write what happened in your own words. Evaluated locally by Qwen 3.5 4B.</Text>
+              <TextInput
+                style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]}
+                multiline
+                placeholder="Describe what happened, what was said, or anything you want to remember..."
+                value={journalText}
+                onChangeText={setJournalText}
+              />
+              <TouchableOpacity
+                style={styles.smallBtn}
+                disabled={journalBusy}
+                onPress={async () => {
+                  if (!journalText.trim()) return;
+                  setJournalBusy(true);
+                  try {
+                    const res = await apiFetch<any>('/api/detection/analyze', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        title: `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mobile Session`,
+                        transcript: journalText,
+                        mode: safetyMode,
+                      }),
+                    });
+                    setJournalResult(res);
+                    setJournalText('');
+                    setBanner(res.heart_alert_message || 'Entry saved privately to your records.');
+                    await loadAll();
+                  } catch (e: any) {
+                    setBanner(e.message || 'Could not save incident.');
+                  } finally {
+                    setJournalBusy(false);
+                  }
+                }}
+              >
+                <Text style={styles.btnTxtWhite}>{journalBusy ? 'Saving…' : 'Save Private Entry'}</Text>
+              </TouchableOpacity>
+              {journalResult?.local_ai_report && <LocalAiReportCardMobile report={journalResult.local_ai_report} />}
+            </View>
+          ) : (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Voice Capture &amp; Safety Mode</Text>
+              <View style={styles.modeRow}>
+                <TouchableOpacity
+                  style={[styles.modeBtn, safetyMode === 'silent' && styles.modeBtnActive]}
+                  onPress={() => { setSafetyMode('silent'); setSirenActive(false); }}
+                >
+                  <VolumeX size={15} color={safetyMode === 'silent' ? '#fff' : '#334155'} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: safetyMode === 'silent' ? '#fff' : '#334155' }}>
+                    Silent Mode
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modeBtn, safetyMode === 'siren' && { backgroundColor: '#be123c', borderColor: '#be123c' }]}
+                  onPress={activateSiren}
+                >
+                  <Volume2 size={15} color={safetyMode === 'siren' ? '#fff' : '#be123c'} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: safetyMode === 'siren' ? '#fff' : '#be123c' }}>
+                    Siren Mode
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {sirenActive && (
+                <View style={styles.sirenBanner}>
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>SIREN ACTIVE (Simulated)</Text>
+                  <TouchableOpacity onPress={() => { setSirenActive(false); setSafetyMode('silent'); }}>
+                    <Text style={{ color: '#fff', textDecorationLine: 'underline', fontSize: 12 }}>Stop</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                {(
+                  [
+                    { id: 'auto', label: 'Auto (EN / BM)' },
+                    { id: 'en', label: 'English' },
+                    { id: 'ms', label: 'Bahasa Melayu' },
+                  ] as const
+                ).map((lang) => (
+                  <TouchableOpacity
+                    key={lang.id}
+                    disabled={isRecording || isTranscribing}
+                    onPress={() => setSttLanguage(lang.id)}
+                    style={[
+                      styles.chipBtn,
+                      sttLanguage === lang.id && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: sttLanguage === lang.id ? '#fff' : '#334155' }}>
+                      {lang.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TextInput
+                style={[styles.input, { minHeight: 72, textAlignVertical: 'top' }]}
+                multiline
+                placeholder="Spoken transcript will appear here (or add optional written context)..."
+                value={voiceNoteText}
+                onChangeText={setVoiceNoteText}
+              />
+              {isRecording && (
+                <Text style={styles.meta}>
+                  Listening… {formatDuration(recordSeconds)}
+                  {typeof recorderState.metering === 'number'
+                    ? ` • Mic level: ${Math.max(0, Math.min(100, Math.round(((recorderState.metering + 60) / 60) * 100)))}%`
+                    : ''}
+                </Text>
+              )}
+              <TouchableOpacity
+                style={[
+                  styles.primaryBtn,
+                  isRecording && { backgroundColor: '#be123c' },
+                  isTranscribing && { opacity: 0.7 },
+                ]}
+                disabled={isTranscribing}
+                onPress={() => (isRecording ? stopRecording() : startRecording())}
+              >
+                {isTranscribing ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : isRecording ? (
+                  <Square size={16} color="#fff" />
+                ) : (
+                  <Mic size={16} color="#fff" />
+                )}
+                <Text style={styles.btnTxtWhite}>
+                  {isTranscribing
+                    ? 'Transcribing speech…'
+                    : isRecording
+                      ? `Stop & Save (${formatDuration(recordSeconds)})`
+                      : 'Start Voice Note'}
+                </Text>
+              </TouchableOpacity>
+              {lastTranscript && (
+                <View style={{ gap: 4 }}>
+                  <Text style={styles.badge}>TRANSCRIPT • {lastTranscript.language.toUpperCase()}</Text>
+                  <Text style={styles.transcript}>{lastTranscript.text}</Text>
+                </View>
+              )}
+              {voiceResult?.local_ai_report && <LocalAiReportCardMobile report={voiceResult.local_ai_report} />}
+            </View>
+          )}
         </View>
-      ))}
+      ) : (
+        <View style={{ gap: 12 }}>
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Add Trusted Contact</Text>
+            <TextInput style={styles.input} placeholder="Name (e.g. Aisyah)" value={contactName} onChangeText={setContactName} />
+            <TextInput style={styles.input} placeholder="Phone (+6012...)" value={contactPhone} onChangeText={setContactPhone} keyboardType="phone-pad" />
+            <TextInput style={styles.input} placeholder="Relationship (Friend, Sibling...)" value={contactRel} onChangeText={setContactRel} />
+            <TouchableOpacity style={styles.chipBtn} onPress={() => setContactExclude((v) => !v)}>
+              <Text style={{ fontSize: 11, fontWeight: '600', color: contactExclude ? '#be123c' : '#334155' }}>
+                {contactExclude ? '☑ Excluded from alerts (abuser-linked)' : '☐ Exclude from automatic emergency alerts'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.smallBtn}
+              onPress={async () => {
+                if (!contactName || !contactPhone) return;
+                await apiFetch('/api/contacts', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    contact_name: contactName,
+                    phone_number: contactPhone,
+                    relationship: contactRel || 'Friend',
+                    exclude_abuser_linked: contactExclude,
+                  }),
+                });
+                setContactName('');
+                setContactPhone('');
+                setContactExclude(false);
+                loadAll();
+              }}
+            >
+              <Text style={styles.btnTxtWhite}>Add Contact</Text>
+            </TouchableOpacity>
+          </View>
+
+          {wellbeing && (
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.cardTitle}>
+                  Auto-Alert at 0 Hearts: {wellbeing.auto_alert_on_zero_hearts ? 'Enabled' : 'Off'}
+                </Text>
+                <TouchableOpacity
+                  style={styles.chipBtn}
+                  onPress={async () => {
+                    const res = await apiFetch<any>('/api/wellbeing/settings', {
+                      method: 'PATCH',
+                      body: JSON.stringify({ auto_alert_on_zero_hearts: !wellbeing.auto_alert_on_zero_hearts }),
+                    });
+                    setWellbeing(res);
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#1d4ed8' }}>
+                    {wellbeing.auto_alert_on_zero_hearts ? 'Turn Off' : 'Enable'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.meta}>
+                When enabled, reaching 0/5 hearts queues simulated alerts to non-excluded trusted contacts.
+              </Text>
+            </View>
+          )}
+
+          {contacts.map((c) => (
+            <View key={c.contact_id} style={styles.card}>
+              <View style={styles.rowBetween}>
+                <View>
+                  <Text style={styles.cardTitle}>{c.contact_name}</Text>
+                  <Text style={styles.meta}>{c.relationship} • {c.phone_number}</Text>
+                  {c.exclude_abuser_linked === 1 && (
+                    <Text style={{ fontSize: 11, color: '#be123c', fontWeight: '600', marginTop: 2 }}>
+                      Excluded from alerts
+                    </Text>
+                  )}
+                </View>
+                <TouchableOpacity
+                  onPress={async () => {
+                    await apiFetch(`/api/contacts/${c.contact_id}`, { method: 'DELETE' });
+                    loadAll();
+                  }}
+                >
+                  <Trash2 size={16} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity
+                style={styles.chipBtn}
+                onPress={async () => {
+                  await apiFetch(`/api/contacts/${c.contact_id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ exclude_abuser_linked: c.exclude_abuser_linked !== 1 }),
+                  });
+                  loadAll();
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '600', color: '#334155' }}>
+                  {c.exclude_abuser_linked === 1 ? 'Include in emergency alerts' : 'Exclude from emergency alerts'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </View>
+      )}
     </ScrollView>
   );
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: '#f3f6fa' }} edges={['top']}>
+      {/* Sticky Topbar matching Web Mobile Header */}
+      <View style={styles.topHeader}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Shield size={18} color="#1d4ed8" />
+          <Text style={{ fontSize: 16, fontWeight: '700', color: '#1e3a8a' }}>Novelist · Protected</Text>
+        </View>
+        <TouchableOpacity style={styles.quickExitPill} onPress={handleQuickExitPress}>
+          <LogOut size={14} color="#be123c" />
+          <Text style={{ color: '#be123c', fontSize: 12, fontWeight: '700' }}>Quick Exit</Text>
+        </TouchableOpacity>
+      </View>
+
+      {banner ? (
+        <View style={[styles.bannerBox, { marginHorizontal: 14, marginTop: 8 }]}>
+          <Text style={styles.bannerTxt}>{banner}</Text>
+          <TouchableOpacity onPress={() => setBanner('')}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#1e3a8a', textDecorationLine: 'underline' }}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
       <Tab.Navigator
         screenOptions={{
           headerShown: false,
@@ -1230,58 +1380,103 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
           tabBarStyle: { backgroundColor: '#ffffff', borderTopColor: '#dbe4f0' },
         }}
       >
-        <Tab.Screen name="Home" component={HomeScreen} options={{ tabBarIcon: ({ color }) => <Home size={20} color={color} /> }} />
-        <Tab.Screen name="Band" component={BandScreen} options={{ tabBarIcon: ({ color }) => <Watch size={20} color={color} /> }} />
-        <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarIcon: ({ color }) => <History size={20} color={color} /> }} />
-        <Tab.Screen name="Recordings" component={RecordingsScreen} options={{ tabBarIcon: ({ color }) => <Mic size={20} color={color} /> }} />
-        <Tab.Screen name="Support" component={SupportScreen} options={{ tabBarIcon: ({ color }) => <Heart size={20} color={color} /> }} />
-        <Tab.Screen name="Profile" component={ProfileScreen} options={{ tabBarIcon: ({ color }) => <User size={20} color={color} /> }} />
+        <Tab.Screen name="Home" options={{ tabBarIcon: ({ color }) => <Home size={20} color={color} /> }}>
+          {(props) => renderHomeScreen(props)}
+        </Tab.Screen>
+        <Tab.Screen name="Records" options={{ tabBarIcon: ({ color }) => <FileText size={20} color={color} /> }}>
+          {() => renderRecordsScreen()}
+        </Tab.Screen>
+        <Tab.Screen name="Support" options={{ tabBarIcon: ({ color }) => <Heart size={20} color={color} /> }}>
+          {() => renderSupportScreen()}
+        </Tab.Screen>
+        <Tab.Screen name="Safety" options={{ tabBarIcon: ({ color }) => <Shield size={20} color={color} /> }}>
+          {() => renderSafetyScreen()}
+        </Tab.Screen>
+        <Tab.Screen name="Band" options={{ tabBarIcon: ({ color }) => <Watch size={20} color={color} /> }}>
+          {() => (
+            <SafetyBandTab
+              contacts={contacts}
+              isRecording={isRecording}
+              recordSeconds={recordSeconds}
+              onStartNativeRecording={startRecording}
+              onStopNativeRecording={() => stopRecording({ skipAnalyze: true })}
+              onDataChanged={loadAll}
+              onBanner={setBanner}
+            />
+          )}
+        </Tab.Screen>
       </Tab.Navigator>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, gap: 12 },
-  hero: { backgroundColor: '#1e3a8a', borderRadius: 20, padding: 20, gap: 6 },
-  heroTitle: { fontSize: 20, fontWeight: '700', color: '#fff' },
-  heroSub: { fontSize: 12, color: '#dbeafe' },
-  quickExit: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#fff1f2', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
-  quickExitText: { color: '#be123c', fontSize: 12, fontWeight: '700' },
-  banner: { backgroundColor: '#eff6ff', color: '#1e3a8a', padding: 12, borderRadius: 12, fontSize: 12 },
-  dailyCard: { backgroundColor: '#ffffff', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#dbe4f0', gap: 8 },
-  dailyLabel: { fontSize: 12, fontWeight: '700', color: '#0f766e' },
-  dailyText: { fontSize: 15, fontWeight: '500', color: '#0f172a', lineHeight: 22 },
-  talianStrip: { backgroundColor: '#f0fdfa', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: '#99f6e4', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  talianTitle: { fontSize: 13, fontWeight: '700', color: '#0f766e' },
-  talianSub: { fontSize: 11, color: '#115e59' },
-  talianBtn: { backgroundColor: '#0f766e', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  catPillSmall: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#f8fafc' },
-  statsGrid: { flexDirection: 'row', gap: 10 },
-  statCard: { flex: 1, backgroundColor: '#fff', padding: 14, borderRadius: 16, borderWidth: 1, borderColor: '#dbe4f0' },
-  statLabel: { fontSize: 11, color: '#475569' },
-  statVal: { fontSize: 22, fontWeight: '700', color: '#1e3a8a', marginTop: 2 },
-  card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#dbe4f0', gap: 8 },
+  topHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: '#ffffff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#dbe4f0',
+  },
+  quickExitPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#fff1f2',
+    borderWidth: 1,
+    borderColor: '#fecdd3',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  scroll: { padding: 14, gap: 12 },
+  bannerBox: {
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bannerTxt: { flex: 1, fontSize: 12, color: '#1e3a8a' },
+  card: { backgroundColor: '#fff', borderRadius: 16, padding: 15, borderWidth: 1, borderColor: '#dbe4f0', gap: 10 },
+  subCard: { backgroundColor: '#f8fafc', borderRadius: 12, padding: 10, borderWidth: 1, borderColor: '#dbe4f0', gap: 4 },
+  heroTitleDark: { fontSize: 18, fontWeight: '700', color: '#0f172a', lineHeight: 24 },
   cardTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
   cardBody: { fontSize: 13, color: '#334155', lineHeight: 19 },
-  pageTitle: { fontSize: 18, fontWeight: '700', color: '#0f172a', marginBottom: 4 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  badge: { alignSelf: 'flex-start', backgroundColor: '#eff6ff', color: '#1d4ed8', fontSize: 10, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
-  meta: { fontSize: 12, color: '#475569' },
+  pageTitle: { fontSize: 18, fontWeight: '700', color: '#0f172a' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  badge: { alignSelf: 'flex-start', backgroundColor: '#eff6ff', color: '#1d4ed8', fontSize: 10, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 },
+  meta: { fontSize: 12, color: '#475569', lineHeight: 17 },
   modeRow: { flexDirection: 'row', gap: 10 },
+  primaryBtn: { flex: 1, backgroundColor: '#1d4ed8', borderRadius: 12, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  tintBtn: { flex: 1, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#bfdbfe', borderRadius: 12, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  bandLaunchBtn: { backgroundColor: '#0f172a', borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  btnTxtWhite: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  btnTxtBlue: { color: '#1e3a8a', fontSize: 12, fontWeight: '700' },
+  talianStrip: { backgroundColor: '#f0fdfa', borderRadius: 16, padding: 12, borderWidth: 1, borderColor: '#99f6e4', flexDirection: 'row', alignItems: 'center', gap: 8 },
+  talianTitle: { fontSize: 13, fontWeight: '700', color: '#0f766e' },
+  talianSub: { fontSize: 11, color: '#115e59' },
+  talianBtn: { backgroundColor: '#0f766e', borderRadius: 20, paddingVertical: 9, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+  segRow: { flexDirection: 'row', backgroundColor: '#fff', borderRadius: 12, padding: 3, borderWidth: 1, borderColor: '#dbe4f0' },
+  segBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 9 },
+  segBtnActiveBlue: { backgroundColor: '#1d4ed8' },
+  segBtnActiveTeal: { backgroundColor: '#0f766e' },
+  segTxt: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  chipBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#f8fafc', alignSelf: 'flex-start' },
+  smallBtn: { backgroundColor: '#1d4ed8', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center', alignSelf: 'flex-start' },
+  input: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, backgroundColor: '#fff' },
+  transcript: { backgroundColor: '#f3f6fa', padding: 10, borderRadius: 10, fontSize: 12, color: '#334155', lineHeight: 18 },
+  dangerBox: { backgroundColor: '#fff1f2', borderWidth: 1, borderColor: '#fecdd3', borderRadius: 14, padding: 12, flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  aiReplyBox: { backgroundColor: '#f0fdfa', borderWidth: 1, borderColor: '#99f6e4', borderRadius: 12, padding: 12 },
   modeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: '#cbd5e1' },
   modeBtnActive: { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
-  modeText: { fontSize: 13, fontWeight: '600', color: '#334155' },
-  sirenBanner: { backgroundColor: '#be123c', padding: 10, borderRadius: 10, flexDirection: 'row', justifyContent: 'space-between' },
-  sirenText: { color: '#fff', fontWeight: '700', fontSize: 12 },
-  sirenStop: { color: '#fff', textDecorationLine: 'underline', fontSize: 12 },
-  recordBtn: { backgroundColor: '#1d4ed8', borderRadius: 12, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  recordBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
-  smallBtn: { backgroundColor: '#1d4ed8', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center', alignSelf: 'flex-start' },
-  smallBtnText: { color: '#fff', fontSize: 12, fontWeight: '600' },
-  transcript: { backgroundColor: '#f3f6fa', padding: 10, borderRadius: 10, fontSize: 12, color: '#334155' },
-  playBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#eff6ff', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, alignSelf: 'flex-start' },
-  playText: { color: '#1d4ed8', fontSize: 12, fontWeight: '600' },
-  callBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0f766e', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, alignSelf: 'flex-start' },
-  input: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
+  sirenBanner: { backgroundColor: '#be123c', padding: 10, borderRadius: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+
 });

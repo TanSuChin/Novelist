@@ -21,7 +21,7 @@ import {
   VolumeX,
   Watch,
 } from 'lucide-react';
-import { apiFetch } from '../api';
+import { apiFetch, getToken } from '../api';
 import { MALAYSIA_RESOURCES } from '../data/supportResources';
 import { UnderstandingAbuseView } from './UnderstandingAbuseView';
 import {
@@ -122,6 +122,8 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   const audioChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<any>(null);
   const [playingRecordingId, setPlayingRecordingId] = useState<number | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
   const [safetyMode, setSafetyMode] = useState<'silent' | 'siren'>('silent');
   const [sirenConfirm, setSirenConfirm] = useState(false);
   const [sirenActive, setSirenActive] = useState(false);
@@ -1298,18 +1300,58 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                         <div className="flex items-center gap-3 pt-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              const next = playingRecordingId === rec.recording_id ? null : rec.recording_id;
-                              setPlayingRecordingId(next);
-                              setStatusBanner({
-                                text: next ? `Playing ${rec.title} (demo preview)` : `Stopped ${rec.title}`,
-                                tone: 'info',
-                              });
+                            onClick={async () => {
+                              if (playingRecordingId === rec.recording_id) {
+                                audioPlayerRef.current?.pause();
+                                audioPlayerRef.current = null;
+                                if (audioUrlRef.current) {
+                                  URL.revokeObjectURL(audioUrlRef.current);
+                                  audioUrlRef.current = null;
+                                }
+                                setPlayingRecordingId(null);
+                                return;
+                              }
+                              audioPlayerRef.current?.pause();
+                              if (audioUrlRef.current) {
+                                URL.revokeObjectURL(audioUrlRef.current);
+                                audioUrlRef.current = null;
+                              }
+                              try {
+                                const apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+                                const token = getToken();
+                                const res = await fetch(`${apiBase}/api/recordings/${rec.recording_id}/audio`, {
+                                  headers: token ? { Authorization: `Bearer ${token}` } : {},
+                                });
+                                if (!res.ok) {
+                                  setStatusBanner({
+                                    text: 'No audio file stored for this simulated/demo entry.',
+                                    tone: 'info',
+                                  });
+                                  return;
+                                }
+                                const blob = await res.blob();
+                                const url = URL.createObjectURL(blob);
+                                audioUrlRef.current = url;
+                                const audio = new Audio(url);
+                                audioPlayerRef.current = audio;
+                                audio.onended = () => {
+                                  setPlayingRecordingId(null);
+                                  if (audioUrlRef.current) {
+                                    URL.revokeObjectURL(audioUrlRef.current);
+                                    audioUrlRef.current = null;
+                                  }
+                                };
+                                setPlayingRecordingId(rec.recording_id);
+                                await audio.play();
+                              } catch {
+                                setPlayingRecordingId(null);
+                                setStatusBanner({ text: 'Could not play audio recording.', tone: 'error' });
+                              }
                             }}
                             className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] text-xs font-semibold flex items-center gap-1.5"
                           >
                             <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                            {playingRecordingId === rec.recording_id ? 'Stop Preview' : 'Play'}
+                            {playingRecordingId === rec.recording_id ? 'Stop' : 'Play'}
                           </button>
                           <span className="text-xs text-[#475569]">
                             {playingRecordingId === rec.recording_id ? 'Playing preview…' : `Status: ${rec.recording_status}`}

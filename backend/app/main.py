@@ -1,11 +1,14 @@
+import asyncio
 import json
 import os
 import secrets
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .auth import (
@@ -412,24 +415,51 @@ def list_recordings(current_user: dict = Depends(require_protected_user)):
         conn.close()
 
 
+ALLOWED_AUDIO_EXTENSIONS = {".webm", ".m4a", ".mp4", ".wav", ".mp3", ".ogg", ".caf", ".3gp"}
+AUDIO_MEDIA_TYPES = {
+    ".webm": "audio/webm",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".caf": "audio/x-caf",
+    ".3gp": "audio/3gpp",
+}
+
+
 @app.post("/api/recordings", status_code=status.HTTP_201_CREATED)
 async def upload_recording(
     title: str = Form("Safety Session Recording"),
     duration: str = Form("00:30"),
     notes: str = Form(""),
     manual_transcript: str = Form(""),
+    language: str = Form("auto"),
     file: Optional[UploadFile] = File(None),
     current_user: dict = Depends(require_protected_user),
 ):
     uid = current_user["sub"]
     now = datetime.now()
-    filename = f"user_{uid}_{secrets.token_hex(6)}.webm"
+    ext = ".webm"
+    if file is not None and file.filename:
+        candidate = Path(file.filename).suffix.lower()
+        if candidate in ALLOWED_AUDIO_EXTENSIONS:
+            ext = candidate
+    filename = f"user_{uid}_{secrets.token_hex(6)}{ext}"
+    saved_path: Optional[str] = None
     if file is not None:
         dest = AUDIO_DIR / filename
         content = await file.read()
         dest.write_bytes(content)
+        saved_path = str(dest)
 
-    stt = transcription_service.transcribe(filename, manual_transcript)
+    stt = await asyncio.to_thread(
+        transcription_service.transcribe,
+        filename,
+        manual_transcript,
+        file_path=saved_path,
+        language=language,
+    )
     conn = get_db()
     try:
         cur = conn.cursor()
@@ -443,6 +473,26 @@ async def upload_recording(
         )
         conn.commit()
         return {"recording_id": cur.lastrowid, "transcription": stt}
+    finally:
+        conn.close()
+
+
+@app.get("/api/recordings/{recording_id}/audio")
+def get_recording_audio(recording_id: int, current_user: dict = Depends(require_protected_user)):
+    uid = current_user["sub"]
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT file_reference FROM audio_recordings WHERE recording_id = ? AND user_id = ?",
+            (recording_id, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        file_path = AUDIO_DIR / row["file_reference"]
+        if not file_path.exists():
+            raise HTTPException(status_code=404, detail="No audio file stored for this recording")
+        media_type = AUDIO_MEDIA_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
+        return FileResponse(path=str(file_path), media_type=media_type, filename=row["file_reference"])
     finally:
         conn.close()
 
