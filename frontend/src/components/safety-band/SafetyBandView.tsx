@@ -11,18 +11,24 @@ import {
   Cpu,
   Eye,
   Layers,
+  Link2Off,
+  Loader2,
   Mic,
   Play,
+  QrCode,
   Radio,
   RefreshCw,
   RotateCcw,
   Shield,
   ShieldAlert,
+  Smartphone,
   Square,
+  UploadCloud,
   Vibrate,
   XCircle,
 } from 'lucide-react';
-import { apiFetch } from '../../api';
+import { QRCodeSVG } from 'qrcode.react';
+import { API_BASE, apiFetch, getIoTWebSocketUrl, getToken } from '../../api';
 import { LocalAiReportCard } from '../LocalAiReportCard';
 import { SafetyBand3D } from './SafetyBand3D';
 import {
@@ -34,7 +40,9 @@ import {
   type HardwareComponentId,
   type IoTDevice,
   type IoTEvent,
+  type PhonePairingStatus,
   type RecordingState,
+  type RemoteRecordingSession,
   type SosDeliveryState,
   type TelemetryReading,
 } from './types';
@@ -99,6 +107,31 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
   const speechRecRef = useRef<any>(null);
   const bandTranscriptRef = useRef('');
 
+  // Remote Smartphone Pairing & Real-Time WebSocket Controller
+  const [pairingStatus, setPairingStatus] = useState<PhonePairingStatus | null>(null);
+  const [pairingCodeInfo, setPairingCodeInfo] = useState<{
+    pairing_code: string;
+    qr_payload: string;
+    expires_at: string;
+  } | null>(null);
+  const [remoteSession, setRemoteSession] = useState<RemoteRecordingSession | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [creatingPairCode, setCreatingPairCode] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<{
+    backendReachable: 'unknown' | 'connected' | 'failed';
+    protectedAuth: 'unknown' | 'valid' | 'invalid';
+    wsAuth: 'unknown' | 'authenticated' | 'failed';
+    lastError: string;
+  }>({
+    backendReachable: 'unknown',
+    protectedAuth: 'unknown',
+    wsAuth: 'unknown',
+    lastError: '',
+  });
+  const remoteAckTimerRef = useRef<number | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+
   // SOS state
   const [sosBtnPressed, setSosBtnPressed] = useState(false);
   const [sosHoldProgress, setSosHoldProgress] = useState(0);
@@ -150,9 +183,69 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     return id;
   }, []);
 
+  const applyRemoteSession = useCallback(
+    (sess: RemoteRecordingSession | null | undefined) => {
+      if (!sess) return;
+      setRemoteSession(sess);
+      if (sess.status === 'recording') {
+        if (remoteAckTimerRef.current) {
+          window.clearTimeout(remoteAckTimerRef.current);
+          remoteAckTimerRef.current = null;
+        }
+        setRecordingState('recording');
+        if (sess.started_at) {
+          const startedMs = new Date(sess.started_at).getTime();
+          if (!Number.isNaN(startedMs)) {
+            setRecordingSeconds(Math.max(0, Math.floor((Date.now() - startedMs) / 1000)));
+          }
+        }
+      } else if (sess.status === 'stopping' || sess.status === 'uploading' || sess.status === 'transcribing') {
+        setRecordingState('idle');
+      } else if (sess.status === 'completed') {
+        if (remoteAckTimerRef.current) {
+          window.clearTimeout(remoteAckTimerRef.current);
+          remoteAckTimerRef.current = null;
+        }
+        setRecordingState('saved');
+        if (sess.transcript) setBandTranscript(sess.transcript);
+        if (sess.ai_analysis) setBandAiAnalysis(sess.ai_analysis);
+        onDataChanged();
+      } else if (sess.status === 'failed' || sess.status === 'rejected') {
+        if (remoteAckTimerRef.current) {
+          window.clearTimeout(remoteAckTimerRef.current);
+          remoteAckTimerRef.current = null;
+        }
+        setRecordingState('failed');
+        if (sess.error_message) {
+          onStatusMessage({ text: sess.error_message, tone: 'error' });
+        }
+      }
+    },
+    [onDataChanged, onStatusMessage]
+  );
+
   const loadIoTData = useCallback(async () => {
     try {
-      const devices = await apiFetch<IoTDevice[]>('/api/iot/devices');
+      const [devices, pairing] = await Promise.all([
+        apiFetch<IoTDevice[]>('/api/iot/devices'),
+        apiFetch<PhonePairingStatus>('/api/iot/pairing/status').catch(() => null),
+      ]);
+      if (pairing) {
+        setPairingStatus(pairing);
+        setDiagnostics((d) => ({ ...d, backendReachable: 'connected', protectedAuth: 'valid' }));
+        if (pairing.pending_code && pairing.pending_expires_at) {
+          setPairingCodeInfo({
+            pairing_code: pairing.pending_code,
+            qr_payload: `novelist://pair?code=${pairing.pending_code}`,
+            expires_at: pairing.pending_expires_at,
+          });
+        }
+        if (pairing.active_session) {
+          applyRemoteSession(pairing.active_session);
+        } else if (pairing.latest_session && pairing.latest_session.status === 'completed') {
+          setRemoteSession(pairing.latest_session);
+        }
+      }
       if (devices.length > 0) {
         const d = devices[0];
         setDevice(d);
@@ -169,19 +262,119 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
         setEvents(evs);
       }
     } catch (err: any) {
-      onStatusMessage({ text: err.message || 'Could not load Safety Band status.', tone: 'error' });
+      const msg = err.message || 'Could not load Safety Band status.';
+      const isAuth = /401|403|Protected|session|Authentication/i.test(msg);
+      setDiagnostics((d) => ({
+        ...d,
+        backendReachable: isAuth ? 'connected' : 'failed',
+        protectedAuth: isAuth ? 'invalid' : d.protectedAuth,
+        lastError: msg,
+      }));
+      onStatusMessage({ text: msg, tone: 'error' });
     } finally {
       setLoadingDevice(false);
     }
-  }, [onStatusMessage]);
+  }, [applyRemoteSession, onStatusMessage]);
 
   useEffect(() => {
     loadIoTData();
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let attempt = 0;
+
+    const connectWs = () => {
+      if (cancelled) return;
+      const token = getToken();
+      if (!token) return;
+      try {
+        const ws = new WebSocket(getIoTWebSocketUrl('web'));
+        wsRef.current = ws;
+        ws.onopen = () => {
+          attempt = 0;
+          ws.send(JSON.stringify({ type: 'auth', token }));
+        };
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'auth_ok') {
+              setWsConnected(true);
+              setDiagnostics((d) => ({ ...d, wsAuth: 'authenticated', backendReachable: 'connected', protectedAuth: 'valid', lastError: '' }));
+              if (msg.pairing) {
+                setPairingStatus(msg.pairing);
+                if (msg.pairing.active_session) applyRemoteSession(msg.pairing.active_session);
+              }
+              if (pingTimer) window.clearInterval(pingTimer);
+              pingTimer = window.setInterval(() => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'ping' }));
+                }
+              }, 12000);
+            } else if (msg.type === 'auth_error') {
+              setDiagnostics((d) => ({
+                ...d,
+                wsAuth: 'failed',
+                protectedAuth: 'invalid',
+                lastError: msg.detail || 'WebSocket authentication failed.',
+              }));
+            } else if (msg.type === 'pairing_updated' && msg.data) {
+              setPairingStatus(msg.data);
+              if (msg.data.paired) setPairingCodeInfo(null);
+            } else if (msg.type === 'remote_session_update' && msg.session) {
+              applyRemoteSession(msg.session);
+              if (msg.device) setDevice(msg.device);
+              if (msg.device?.device_id) {
+                apiFetch<IoTEvent[]>(`/api/iot/events?device_id=${msg.device.device_id}&limit=30`)
+                  .then(setEvents)
+                  .catch(() => {});
+              }
+            }
+          } catch {
+            // ignore malformed WS frames
+          }
+        };
+        ws.onerror = () => {
+          setDiagnostics((d) => ({
+            ...d,
+            wsAuth: d.wsAuth === 'authenticated' ? d.wsAuth : 'failed',
+            lastError: `WebSocket handshake failed (${getIoTWebSocketUrl('web')}).`,
+          }));
+        };
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (pingTimer) {
+            window.clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (!cancelled) {
+            const delay = Math.min(15000, 2000 * Math.pow(2, attempt));
+            attempt += 1;
+            reconnectTimer = window.setTimeout(connectWs, delay);
+          }
+        };
+      } catch {
+        if (!cancelled) {
+          reconnectTimer = window.setTimeout(connectWs, 5000);
+        }
+      }
+    };
+
+    connectWs();
+
     return () => {
+      cancelled = true;
       clearScenarioTimers();
       if (sosHoldIntervalRef.current) window.clearInterval(sosHoldIntervalRef.current);
+      if (remoteAckTimerRef.current) window.clearTimeout(remoteAckTimerRef.current);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (pingTimer) window.clearInterval(pingTimer);
+      if (wsRef.current) {
+        try { wsRef.current.close(); } catch {}
+        wsRef.current = null;
+      }
     };
-  }, [loadIoTData, clearScenarioTimers]);
+  }, [loadIoTData, clearScenarioTimers, applyRemoteSession]);
 
   // Subtle ambient IMU sensor jitter while connected & normal
   useEffect(() => {
@@ -213,26 +406,68 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     return () => window.clearInterval(id);
   }, [recordingState]);
 
-  // Live sync with Mobile App events while in Real Device Mode
+  // Live sync with Mobile App pairing & recording status while in Real Device Mode (WS fallback)
   useEffect(() => {
     if (mode !== 'real' || !device?.device_id) return;
     const id = window.setInterval(async () => {
       try {
-        const [d, evs] = await Promise.all([
+        const [d, evs, pairing] = await Promise.all([
           apiFetch<IoTDevice>(`/api/iot/devices/${device.device_id}`),
           apiFetch<IoTEvent[]>(`/api/iot/events?device_id=${device.device_id}&limit=30`),
+          apiFetch<PhonePairingStatus>('/api/iot/pairing/status').catch(() => null),
         ]);
         setDevice(d);
         setEvents(evs);
-        if (d.recording_state === 'recording' || d.recording_state === 'saved' || d.recording_state === 'idle') {
-          setRecordingState(d.recording_state);
+        if (pairing) {
+          setPairingStatus(pairing);
+          if (pairing.active_session) {
+            applyRemoteSession(pairing.active_session);
+          } else if (pairing.latest_session && remoteSession?.session_id === pairing.latest_session.session_id) {
+            applyRemoteSession(pairing.latest_session);
+          }
         }
       } catch {
         // ignore transient poll error
       }
     }, 3000);
     return () => window.clearInterval(id);
-  }, [mode, device?.device_id]);
+  }, [mode, device?.device_id, applyRemoteSession, remoteSession?.session_id]);
+
+  const handleGeneratePairingCode = async () => {
+    setCreatingPairCode(true);
+    try {
+      const res = await apiFetch<{ pairing_code: string; qr_payload: string; expires_at: string }>(
+        '/api/iot/pairing/create',
+        {
+          method: 'POST',
+          body: JSON.stringify({ device_id: deviceRef.current?.device_id ?? null }),
+        }
+      );
+      setPairingCodeInfo(res);
+      await loadIoTData();
+      onStatusMessage({
+        text: `Pairing code ${res.pairing_code} ready. Scan QR or enter code in Novelist Mobile -> Band.`,
+        tone: 'info',
+      });
+    } catch (err: any) {
+      onStatusMessage({ text: err.message || 'Could not generate pairing code.', tone: 'error' });
+    } finally {
+      setCreatingPairCode(false);
+    }
+  };
+
+  const handleRevokePairing = async () => {
+    try {
+      const updated = await apiFetch<PhonePairingStatus>('/api/iot/pairing/revoke', { method: 'POST' });
+      setPairingStatus(updated);
+      setPairingCodeInfo(null);
+      setRemoteSession(null);
+      setRecordingState('idle');
+      onStatusMessage({ text: 'Mobile phone unpaired from Website 3D Safety Band.', tone: 'info' });
+    } catch (err: any) {
+      onStatusMessage({ text: err.message || 'Could not revoke pairing.', tone: 'error' });
+    }
+  };
 
   const postIoTEvent = useCallback(
     async (
@@ -282,25 +517,91 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     pulseVibration(320);
     window.setTimeout(() => setRecordBtnPressed(false), 260);
 
-    // In Real Device Mode, dispatch RECORD_TOGGLE to the paired Mobile App instead of using browser mic
+    // In Real Device Mode, website NEVER uses browser microphone/MediaRecorder.
+    // It sends START_PHONE_RECORDING / STOP_PHONE_RECORDING to the paired mobile phone
+    // and waits for real phone acknowledgement before showing recording as active.
     if (mode === 'real' && deviceRef.current) {
-      const nextState = recordingState === 'recording' ? 'idle' : 'recording';
-      setRecordingState(nextState);
-      if (nextState === 'recording') setRecordingSeconds(0);
-      try {
-        await apiFetch(`/api/iot/devices/${deviceRef.current.device_id}/command`, {
-          method: 'POST',
-          body: JSON.stringify({ command: 'RECORD_TOGGLE' }),
-        });
+      if (!pairingStatus?.paired) {
         onStatusMessage({
-          text:
-            nextState === 'recording'
-              ? 'Sent RECORD_TOGGLE to your phone — mobile microphone recording starting.'
-              : 'Sent RECORD_TOGGLE to your phone — stopping & uploading mobile recording.',
+          text: 'No phone paired. Generate a pairing QR/code in the Phone Connection Panel first.',
+          tone: 'error',
+        });
+        return;
+      }
+      if (!pairingStatus?.phone_connected) {
+        onStatusMessage({
+          text: 'Paired phone is offline or Novelist mobile app is closed. Open the app on your phone.',
+          tone: 'error',
+        });
+        return;
+      }
+
+      const isCurrentlyRecording =
+        remoteSession?.status === 'recording' || recordingState === 'recording';
+      const isStoppingOrUploading =
+        remoteSession?.status === 'requested' ||
+        remoteSession?.status === 'stopping' ||
+        remoteSession?.status === 'uploading' ||
+        remoteSession?.status === 'transcribing';
+
+      if (isStoppingOrUploading) {
+        onStatusMessage({
+          text: `Phone recording is currently ${remoteSession?.status}. Please wait…`,
           tone: 'info',
         });
+        return;
+      }
+
+      const cmd = isCurrentlyRecording ? 'STOP_PHONE_RECORDING' : 'START_PHONE_RECORDING';
+      const commandId = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      try {
+        if (cmd === 'START_PHONE_RECORDING') {
+          setBandTranscript('');
+          setBandAiAnalysis(null);
+          setRecordingSeconds(0);
+        }
+        const res = await apiFetch<{ session?: RemoteRecordingSession }>(
+          `/api/iot/devices/${deviceRef.current.device_id}/command`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ command: cmd, command_id: commandId }),
+          }
+        );
+        if (res.session) {
+          setRemoteSession(res.session);
+        }
+        if (cmd === 'START_PHONE_RECORDING') {
+          if (remoteAckTimerRef.current) window.clearTimeout(remoteAckTimerRef.current);
+          remoteAckTimerRef.current = window.setTimeout(() => {
+            setRemoteSession((cur) => {
+              if (cur && cur.status === 'requested') {
+                onStatusMessage({
+                  text: 'Timed out waiting for phone to acknowledge microphone start. Check that Novelist is open on your phone.',
+                  tone: 'error',
+                });
+                return { ...cur, status: 'failed', error_message: 'Phone did not acknowledge START_PHONE_RECORDING.' };
+              }
+              return cur;
+            });
+          }, 12000);
+          onStatusMessage({
+            text: 'Sent START_PHONE_RECORDING — waiting for paired phone microphone confirmation…',
+            tone: 'info',
+          });
+        } else {
+          onStatusMessage({
+            text: 'Sent STOP_PHONE_RECORDING — stopping phone mic & uploading audio for faster-whisper transcription.',
+            tone: 'info',
+          });
+        }
       } catch (err: any) {
-        onStatusMessage({ text: err.message || 'Could not send command to mobile app.', tone: 'error' });
+        onStatusMessage({
+          text: err.message || 'Could not send recording command to paired phone.',
+          tone: 'error',
+        });
       }
       return;
     }
@@ -423,6 +724,7 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
           body: JSON.stringify({
             title: `Safety Band Recording (${durationStr})`,
             transcript: whisperOrLiveTranscript,
+            recording_id: saved.recording_id,
             mode: 'silent',
             use_local_ai: true,
           }),
@@ -443,7 +745,7 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
         onStatusMessage({ text: 'Recording could not be confirmed by the backend.', tone: 'error' });
       }
     }
-  }, [connectionStatus, monitoringEnabled, recordingState, recordingSeconds, mode, pulseVibration, postIoTEvent, onDataChanged, onStatusMessage]);
+  }, [connectionStatus, monitoringEnabled, recordingState, recordingSeconds, mode, pairingStatus, remoteSession?.status, pulseVibration, postIoTEvent, onDataChanged, onStatusMessage]);
 
   // --- B. SOS EMERGENCY SIMULATION (3-second press & hold) ---
   const triggerSosCountdown = useCallback(async () => {
@@ -461,7 +763,13 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     if (res?.event_id) {
       setActiveSosEventId(res.event_id);
     }
-  }, [connectionStatus, monitoringEnabled, pulseVibration, postIoTEvent]);
+    if (mode === 'real' && deviceRef.current && pairingStatus?.phone_connected) {
+      apiFetch(`/api/iot/devices/${deviceRef.current.device_id}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'SOS_HOLD_3S', payload: { source: 'website_3d_band' } }),
+      }).catch(() => {});
+    }
+  }, [connectionStatus, monitoringEnabled, mode, pairingStatus?.phone_connected, pulseVibration, postIoTEvent]);
 
   const handleSosHoldStart = useCallback(() => {
     if (connectionStatus !== 'connected' || !monitoringEnabled || sosState === 'countdown') return;
@@ -633,9 +941,15 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
           }
         );
         if (res?.event_id) setActiveFallEventId(res.event_id);
+        if (mode === 'real' && deviceRef.current && pairingStatus?.phone_connected) {
+          apiFetch(`/api/iot/devices/${deviceRef.current.device_id}/command`, {
+            method: 'POST',
+            body: JSON.stringify({ command: 'FALL_SIMULATE', payload: { source: 'website_3d_band' } }),
+          }).catch(() => {});
+        }
       }, 650);
     },
-    [connectionStatus, monitoringEnabled, fallDetectionEnabled, fallCountdownConfig, pulseVibration, scheduleTimer, postIoTEvent, onStatusMessage]
+    [connectionStatus, monitoringEnabled, fallDetectionEnabled, fallCountdownConfig, mode, pairingStatus?.phone_connected, pulseVibration, scheduleTimer, postIoTEvent, onStatusMessage]
   );
 
   // Fall Countdown ticker
@@ -663,6 +977,12 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
       setSosCountdown(null);
       setFallCountdown(null);
       await postIoTEvent('device_disconnected', 'Bluetooth link disconnected.');
+      if (mode === 'real' && currentDevice && pairingStatus?.phone_connected) {
+        apiFetch(`/api/iot/devices/${currentDevice.device_id}/command`, {
+          method: 'POST',
+          body: JSON.stringify({ command: 'BLE_DISCONNECT_SIM' }),
+        }).catch(() => {});
+      }
     } else {
       setConnectionStatus('reconnecting');
       scheduleTimer(async () => {
@@ -679,7 +999,13 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
     setIsCharging(false);
     pulseVibration(500);
     await postIoTEvent('low_battery', 'Battery dropped to 12% — low-battery warning active.', { battery_percent: 12 });
-  }, [pulseVibration, postIoTEvent]);
+    if (mode === 'real' && deviceRef.current && pairingStatus?.phone_connected) {
+      apiFetch(`/api/iot/devices/${deviceRef.current.device_id}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'LOW_BATTERY_SIM' }),
+      }).catch(() => {});
+    }
+  }, [mode, pairingStatus?.phone_connected, pulseVibration, postIoTEvent]);
 
   const handleToggleCharging = useCallback(async () => {
     const next = !isCharging;
@@ -980,8 +1306,141 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
 
       {/* Main 3-Column Hardware Dashboard */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* LEFT COLUMN: Device Status + Battery + Scenario Selector */}
+        {/* LEFT COLUMN: Phone Connection Panel + Device Status + Battery + Scenario Selector */}
         <div className="xl:col-span-3 space-y-4">
+          {/* Phone Connection Panel (Website Remote Controller <-> Mobile App) */}
+          <section className="bg-white rounded-2xl border border-[#dbe4f0] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[#0f172a] flex items-center gap-1.5">
+                <Smartphone className="w-4 h-4 text-[#1d4ed8]" /> Phone Connection
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                  remoteSession?.status === 'recording'
+                    ? 'bg-[#fff1f2] text-[#be123c] border border-[#fecdd3]'
+                    : remoteSession?.status === 'uploading' || remoteSession?.status === 'transcribing'
+                    ? 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
+                    : pairingStatus?.paired && pairingStatus?.phone_connected
+                    ? 'bg-[#f0fdfa] text-[#0f766e] border border-[#99f6e4]'
+                    : pairingStatus?.paired
+                    ? 'bg-[#fff1f2] text-[#be123c] border border-[#fecdd3]'
+                    : 'bg-[#f8fafc] text-[#475569] border border-[#cbd5e1]'
+                }`}
+              >
+                {remoteSession?.status === 'recording'
+                  ? 'Recording'
+                  : remoteSession?.status === 'uploading' || remoteSession?.status === 'transcribing'
+                  ? 'Uploading audio'
+                  : pairingStatus?.paired && pairingStatus?.phone_connected
+                  ? 'Phone connected'
+                  : pairingStatus?.paired
+                  ? 'Phone disconnected'
+                  : 'Waiting for connection'}
+              </span>
+            </div>
+
+            <dl className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]">
+                <dt className="text-[#64748b]">Paired Phone</dt>
+                <dd className="font-bold text-[#0f172a] truncate">
+                  {pairingStatus?.paired ? pairingStatus.phone_name || 'Novelist Mobile' : 'Not paired'}
+                </dd>
+              </div>
+              <div className="p-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]">
+                <dt className="text-[#64748b]">Pairing Status</dt>
+                <dd className="font-bold text-[#0f172a] capitalize">
+                  {pairingStatus?.pairing_status || 'unpaired'}
+                </dd>
+              </div>
+              <div className="p-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]">
+                <dt className="text-[#64748b]">Remote Mic Opt-In</dt>
+                <dd className={`font-bold ${pairingStatus?.remote_recording_enabled ? 'text-[#0f766e]' : 'text-[#be123c]'}`}>
+                  {pairingStatus?.remote_recording_enabled ? 'Enabled' : 'Disabled'}
+                </dd>
+              </div>
+              <div className="p-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]">
+                <dt className="text-[#64748b]">Last Connection</dt>
+                <dd className="font-bold text-[#0f172a] tabular-nums">
+                  {pairingStatus?.last_connected_at ? formatTime(pairingStatus.last_connected_at) : 'Never'}
+                </dd>
+              </div>
+            </dl>
+
+            <p className="text-[11px] text-[#475569]">
+              WebSocket: <strong className={wsConnected ? 'text-[#0f766e]' : 'text-[#64748b]'}>{wsConnected ? 'Live' : 'Reconnecting'}</strong>
+              {pairingStatus?.paired ? ` • Phone Mic Permission: ${pairingStatus.mic_permission_status}` : ''}
+            </p>
+
+            {pairingCodeInfo && !pairingStatus?.paired && (
+              <div className="p-3 rounded-xl bg-[#f8fafc] border border-[#cbd5e1] flex flex-col items-center gap-2 text-center">
+                <QRCodeSVG value={pairingCodeInfo.qr_payload} size={136} />
+                <p className="text-xs font-mono font-bold tracking-widest text-[#1e3a8a] bg-white px-3 py-1 rounded-lg border border-[#bfdbfe]">
+                  {pairingCodeInfo.pairing_code}
+                </p>
+                <p className="text-[11px] text-[#475569]">
+                  Scan QR or enter this 6-character code in <strong>Novelist Mobile → Band → Pair Phone</strong>.
+                </p>
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={creatingPairCode}
+                onClick={handleGeneratePairingCode}
+                className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-[#1d4ed8] hover:bg-[#1e3a8a] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                {creatingPairCode ? 'Generating…' : pairingStatus?.paired ? 'Re-pair Phone' : 'Pair Phone (QR)'}
+              </button>
+              {pairingStatus?.paired && (
+                <button
+                  type="button"
+                  onClick={handleRevokePairing}
+                  className="min-h-[38px] px-3 py-2 rounded-xl border border-[#fecdd3] bg-[#fff1f2] text-[#be123c] text-xs font-semibold flex items-center gap-1"
+                >
+                  <Link2Off className="w-3.5 h-3.5" /> Unpair
+                </button>
+              )}
+            </div>
+
+            {/* Developer Connection Diagnostics */}
+            <div className="pt-2 border-t border-[#e2e8f0] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDiagnostics((v) => !v)}
+                  className="text-[11px] font-bold text-[#1d4ed8] hover:underline"
+                >
+                  {showDiagnostics ? 'Hide Connection Diagnostics (Dev)' : 'Show Connection Diagnostics (Dev)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={loadIoTData}
+                  className="px-2 py-1 rounded-lg border border-[#cbd5e1] text-[11px] font-semibold text-[#334155] hover:bg-[#f8fafc]"
+                >
+                  Run Check
+                </button>
+              </div>
+              {showDiagnostics && (
+                <div className="p-2.5 rounded-xl bg-[#f8fafc] border border-[#cbd5e1] text-[11px] space-y-1 text-[#334155]">
+                  <p className="font-mono break-all text-[#0f172a]">API: {API_BASE}</p>
+                  <p>Backend reachable: <strong>{diagnostics.backendReachable}</strong></p>
+                  <p>Protected auth: <strong>{diagnostics.protectedAuth}</strong> {pairingStatus?.user_id ? `(user_id=${pairingStatus.user_id})` : ''}</p>
+                  <p>WebSocket connection: <strong>{wsConnected ? 'Connected' : 'Disconnected'}</strong></p>
+                  <p>WebSocket auth: <strong>{diagnostics.wsAuth}</strong></p>
+                  <p>Pairing session: <strong>{pairingStatus?.pairing_status || (pairingStatus?.paired ? 'paired' : 'missing')}</strong></p>
+                  <p>Phone connected: <strong>{pairingStatus?.phone_connected ? 'Yes' : 'No'}</strong></p>
+                  <p>Remote recording opt-in: <strong>{pairingStatus?.remote_recording_enabled ? 'Enabled' : 'Disabled'}</strong></p>
+                  <p>Microphone permission: <strong>{pairingStatus?.mic_permission_status || 'unknown'}</strong></p>
+                  {diagnostics.lastError && (
+                    <p className="text-[#be123c] font-semibold">Last Error: {diagnostics.lastError}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
           <section className="bg-white rounded-2xl border border-[#dbe4f0] p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-[#0f172a]">Device Status</h2>
@@ -1242,16 +1701,21 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
 
         {/* RIGHT COLUMN: Hardware Simulation Controls (Record, SOS, Fall, Settings) */}
         <div className="xl:col-span-4 space-y-4">
-          {/* A. Record Button Control */}
+          {/* A. Recording Status & Remote Controller Panel */}
           <section className="bg-white rounded-2xl border border-[#dbe4f0] p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-[#0f172a] flex items-center gap-1.5">
-                <Mic className="w-4 h-4 text-[#1d4ed8]" /> Record Control
+                <Mic className="w-4 h-4 text-[#1d4ed8]" /> Recording Status
               </h2>
               <span
                 className={`px-2 py-0.5 rounded-full text-[11px] font-bold capitalize ${
                   recordingState === 'recording'
                     ? 'bg-[#fff1f2] text-[#be123c] border border-[#fecdd3]'
+                    : remoteSession?.status === 'requested' ||
+                      remoteSession?.status === 'stopping' ||
+                      remoteSession?.status === 'uploading' ||
+                      remoteSession?.status === 'transcribing'
+                    ? 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'
                     : recordingState === 'saved'
                     ? 'bg-[#f0fdfa] text-[#0f766e] border border-[#99f6e4]'
                     : recordingState === 'failed'
@@ -1259,18 +1723,72 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
                     : 'bg-[#f3f6fa] text-[#475569]'
                 }`}
               >
-                {recordingState === 'recording' ? 'Recording Active' : recordingState === 'saved' ? 'Recording Saved' : recordingState}
+                {mode === 'real' && remoteSession
+                  ? remoteSession.status === 'requested'
+                    ? 'Confirming Phone…'
+                    : remoteSession.status === 'uploading'
+                    ? 'Uploading Audio…'
+                    : remoteSession.status === 'transcribing'
+                    ? 'Transcribing…'
+                    : remoteSession.status === 'recording'
+                    ? 'Phone Mic Active'
+                    : remoteSession.status
+                  : recordingState === 'recording'
+                  ? 'Recording Active'
+                  : recordingState === 'saved'
+                  ? 'Recording Saved'
+                  : recordingState}
               </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="p-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]">
+                <span className="text-[#64748b] block">Recording Source</span>
+                <strong className="text-[#0f172a]">
+                  {mode === 'real' ? 'Mobile Phone' : 'Browser Simulator'}
+                </strong>
+              </div>
+              <div className="p-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]">
+                <span className="text-[#64748b] block">Transcription Status</span>
+                <strong className="text-[#0f172a] capitalize">
+                  {mode === 'real' && remoteSession
+                    ? remoteSession.status === 'completed'
+                      ? 'Transcribed (faster-whisper)'
+                      : remoteSession.status
+                    : bandTranscript
+                    ? 'Ready'
+                    : 'Idle'}
+                </strong>
+              </div>
             </div>
             <p className="text-xs text-[#475569]">
               {mode === 'simulation'
-                ? 'Browser simulation: saves a labelled simulated session via POST /api/recordings. Real microphone capture runs via Mobile BLE + expo-av.'
-                : 'Real BLE mode: instructs paired mobile app to toggle native microphone recording.'}
+                ? 'Browser simulation: saves a labelled simulated session via POST /api/recordings. Switch to Real Device Mode to control your paired phone mic.'
+                : 'Remote Controller Mode: clicking Record on the 3D band activates your paired smartphone microphone via expo-audio (the browser mic is never used).'}
             </p>
+            {(remoteSession?.status === 'uploading' || remoteSession?.status === 'transcribing') && (
+              <div className="p-2.5 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-xs text-[#1e3a8a] flex items-center gap-2">
+                <UploadCloud className="w-4 h-4 animate-bounce shrink-0" />
+                <span>Phone stopped recording and is uploading audio for faster-whisper transcription…</span>
+              </div>
+            )}
+            {remoteSession?.status === 'requested' && (
+              <div className="p-2.5 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] text-xs text-[#1e3a8a] flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Waiting for paired phone to start its microphone…</span>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
-                disabled={controlsDisabled}
+                disabled={
+                  controlsDisabled ||
+                  (mode === 'real' &&
+                    (!pairingStatus?.paired ||
+                      !pairingStatus?.phone_connected ||
+                      remoteSession?.status === 'requested' ||
+                      remoteSession?.status === 'stopping' ||
+                      remoteSession?.status === 'uploading'))
+                }
                 onClick={handleRecordButtonClick}
                 className={`flex-1 min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition disabled:opacity-50 ${
                   recordingState === 'recording'
@@ -1294,7 +1812,7 @@ export const SafetyBandView: React.FC<SafetyBandViewProps> = ({
             </div>
             {bandTranscript ? (
               <div className="p-2.5 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-xs text-[#334155]">
-                <strong>Live Transcript:</strong> {bandTranscript}
+                <strong>Transcript:</strong> {bandTranscript}
               </div>
             ) : null}
             {bandAiAnalysis && (

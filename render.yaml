@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: novelist-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: NOVELIST_SECRET_KEY
+        generateValue: true
+      - key: ILMU_API_KEY
+        sync: false
+      - key: ILMU_BASE_URL
+        value: https://api.ilmu.ai/v1
+      - key: ILMU_CHAT_MODEL
+        value: ilmu-mini-v3.3
+      - key: ILMU_ASR_ENDPOINT
+        value: https://api.ilmu.ai/v1/audio/transcriptions
+      - key: ILMU_ASR_MODEL
+        value: ilmu-asr-v4.2

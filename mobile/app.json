@@ -2,6 +2,7 @@
   "expo": {
     "name": "Novelist",
     "slug": "novelist",
+    "scheme": "novelist",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
@@ -30,7 +31,8 @@
         "expo-audio",
         {
           "microphonePermission": "Novelist uses the microphone only during explicitly activated safety-monitoring sessions.",
-          "recordAudioAndroid": true
+          "recordAudioAndroid": true,
+          "enableBackgroundRecording": true
         }
       ]
     ]

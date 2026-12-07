@@ -17,6 +17,8 @@ import {
   AudioModule,
   RecordingPresets,
   setAudioModeAsync,
+  useAudioPlayer,
+  useAudioPlayerStatus,
   useAudioRecorder,
   useAudioRecorderState,
 } from 'expo-audio';
@@ -41,10 +43,15 @@ import {
   Watch,
 } from 'lucide-react-native';
 import {
+  API_BASE,
   apiFetch,
   apiUpload,
+  getIoTWebSocketUrl,
   getLastDailyMessageIndex,
+  getRemoteRecordingEnabled,
+  getToken,
   setLastDailyMessageIndex,
+  setRemoteRecordingEnabledPref,
   syncOfflineIncidents,
   type UserSession,
 } from '../api';
@@ -149,19 +156,77 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       if (mountedRef.current) {
         setBanner(`Microphone error: ${status.error}`);
       }
+      const activeRemoteId = activeRemoteSessionIdRef.current;
+      if (activeRemoteId) {
+        activeRemoteSessionIdRef.current = null;
+        isRecordingRef.current = false;
+        setIsRecording(false);
+        apiFetch(`/api/iot/remote-recording/${activeRemoteId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'failed',
+            error_message: `Recording interrupted by OS: ${status.error}`,
+          }),
+        }).catch(() => {});
+      }
     }
   });
   const recorderState = useAudioRecorderState(audioRecorder, 300);
+  const audioPlayer = useAudioPlayer(null);
+  const playerStatus = useAudioPlayerStatus(audioPlayer);
+  const [playingRecordingId, setPlayingRecordingId] = useState<number | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [safetyMode, setSafetyMode] = useState<'silent' | 'siren'>('silent');
   const [sirenActive, setSirenActive] = useState(false);
 
+  // Remote Smart Band Controller state (Website 3D Band <-> Mobile)
+  const [remoteRecordingEnabled, setRemoteRecordingEnabled] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [pairingInfo, setPairingInfo] = useState<any>(null);
+  const [remoteBandSignal, setRemoteBandSignal] = useState<{
+    id: string;
+    command: string;
+    payload?: Record<string, any>;
+  } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<{
+    backendReachable: 'unknown' | 'connected' | 'failed';
+    protectedAuth: 'unknown' | 'valid' | 'invalid';
+    wsAuth: 'unknown' | 'authenticated' | 'failed';
+    qrPairing: 'not_tested' | 'success' | 'failed';
+    manualPairing: 'not_tested' | 'success' | 'failed';
+    micPermission: 'granted' | 'denied' | 'permanently_denied' | 'unknown';
+    lastError: string;
+  }>({
+    backendReachable: 'unknown',
+    protectedAuth: 'unknown',
+    wsAuth: 'unknown',
+    qrPairing: 'not_tested',
+    manualPairing: 'not_tested',
+    micPermission: 'unknown',
+    lastError: '',
+  });
+
   const isRecordingRef = useRef(false);
   const isStoppingRef = useRef(false);
+  const isTranscribingRef = useRef(false);
+  isTranscribingRef.current = isTranscribing;
   const recordSecondsRef = useRef(0);
   const mountedRef = useRef(true);
+  const remoteRecordingEnabledRef = useRef(false);
+  remoteRecordingEnabledRef.current = remoteRecordingEnabled;
+  const activeRemoteSessionIdRef = useRef<string | null>(null);
+  const lastRecordErrorRef = useRef<string | null>(null);
+  const lastUploadResultRef = useRef<{
+    recordingId: number;
+    transcript: string;
+    aiAnalysis: any;
+    durationSeconds: number;
+  } | null>(null);
+  const processedCommandIdsRef = useRef<Set<string>>(new Set());
+  const wsRef = useRef<WebSocket | null>(null);
+  const pairingDeviceIdRef = useRef<number | null>(null);
 
   // New Trusted Contact
   const [contactName, setContactName] = useState('');
@@ -201,14 +266,458 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
     }
   };
 
+  const syncMicPermissionStatus = async (): Promise<'granted' | 'denied' | 'permanently_denied' | 'unknown'> => {
+    try {
+      const perm = await AudioModule.getRecordingPermissionsAsync();
+      if (perm.granted) return 'granted';
+      return perm.canAskAgain === false ? 'permanently_denied' : 'denied';
+    } catch {
+      return 'unknown';
+    }
+  };
+
+  const refreshPairingStatus = async () => {
+    try {
+      const st = await apiFetch<any>('/api/iot/pairing/status');
+      if (mountedRef.current) {
+        setPairingInfo(st);
+        const devId = st?.device_id ?? st?.pairing?.device_id;
+        if (devId) pairingDeviceIdRef.current = devId;
+        setDiagnostics((d) => ({ ...d, backendReachable: 'connected', protectedAuth: 'valid' }));
+      }
+      return st;
+    } catch (e: any) {
+      if (mountedRef.current) {
+        const msg = e?.message || 'Could not reach backend.';
+        const isAuth = /401|403|Protected|session|Authentication/i.test(msg);
+        setDiagnostics((d) => ({
+          ...d,
+          backendReachable: isAuth ? 'connected' : 'failed',
+          protectedAuth: isAuth ? 'invalid' : d.protectedAuth,
+          lastError: msg,
+        }));
+      }
+      return null;
+    }
+  };
+
+  const runDiagnostics = async () => {
+    const micStatus = await syncMicPermissionStatus();
+    let backendReachable: 'connected' | 'failed' = 'failed';
+    let protectedAuth: 'valid' | 'invalid' = 'invalid';
+    let lastError = '';
+    try {
+      await apiFetch('/api/health', { timeoutMs: 8000 });
+      backendReachable = 'connected';
+      const st = await apiFetch<any>('/api/iot/pairing/status', { timeoutMs: 8000 });
+      protectedAuth = 'valid';
+      if (mountedRef.current) {
+        setPairingInfo(st);
+        const devId = st?.device_id ?? st?.pairing?.device_id;
+        if (devId) pairingDeviceIdRef.current = devId;
+      }
+    } catch (e: any) {
+      lastError = e?.message || 'Backend unreachable.';
+    }
+    if (mountedRef.current) {
+      setDiagnostics((d) => ({
+        ...d,
+        backendReachable,
+        protectedAuth,
+        micPermission: micStatus,
+        lastError,
+      }));
+    }
+  };
+
+  const handleToggleRemoteRecording = async (enabled: boolean) => {
+    setRemoteRecordingEnabled(enabled);
+    remoteRecordingEnabledRef.current = enabled;
+    await setRemoteRecordingEnabledPref(enabled);
+    const micStatus = await syncMicPermissionStatus();
+    if (enabled && micStatus !== 'granted') {
+      const reqPerm = await AudioModule.requestRecordingPermissionsAsync().catch(() => null);
+      const nextMic = reqPerm?.granted ? 'granted' : reqPerm?.canAskAgain === false ? 'permanently_denied' : 'denied';
+      await apiFetch('/api/iot/pairing/preferences', {
+        method: 'POST',
+        body: JSON.stringify({ remote_recording_enabled: enabled, mic_permission_status: nextMic }),
+      }).catch(() => {});
+      await refreshPairingStatus();
+      return;
+    }
+    await apiFetch('/api/iot/pairing/preferences', {
+      method: 'POST',
+      body: JSON.stringify({ remote_recording_enabled: enabled, mic_permission_status: micStatus }),
+    }).catch(() => {});
+    await refreshPairingStatus();
+  };
+
+  const handleApprovePairingCode = async (
+    rawCode: string,
+    method: 'manual' | 'qr' = 'manual'
+  ): Promise<boolean> => {
+    let cleanCode = rawCode.trim();
+    const match = cleanCode.match(/code=([A-Za-z0-9]+)/i);
+    if (match?.[1]) {
+      cleanCode = match[1].toUpperCase();
+    } else if (cleanCode.toUpperCase().startsWith('NOVELIST-PAIR:')) {
+      cleanCode = cleanCode.slice('NOVELIST-PAIR:'.length).trim().toUpperCase();
+    } else {
+      cleanCode = cleanCode.toUpperCase();
+    }
+    if (!cleanCode) return false;
+    try {
+      const micStatus = await syncMicPermissionStatus();
+      const phoneName = Platform.OS === 'ios' ? 'Novelist iPhone' : 'Novelist Android Phone';
+      const res = await apiFetch<any>('/api/iot/pairing/approve', {
+        method: 'POST',
+        body: JSON.stringify({
+          pairing_code: cleanCode,
+          phone_name: phoneName,
+          phone_platform: Platform.OS,
+          remote_recording_enabled: remoteRecordingEnabledRef.current,
+          mic_permission_status: micStatus,
+        }),
+      });
+      if (mountedRef.current) {
+        setPairingInfo(res);
+        const devId = res?.device_id ?? res?.pairing?.device_id;
+        if (devId) pairingDeviceIdRef.current = devId;
+        setDiagnostics((d) => ({
+          ...d,
+          backendReachable: 'connected',
+          protectedAuth: 'valid',
+          micPermission: micStatus,
+          qrPairing: method === 'qr' ? 'success' : d.qrPairing,
+          manualPairing: method === 'manual' ? 'success' : d.manualPairing,
+          lastError: '',
+        }));
+        setBanner('Phone paired with Website 3D Safety Band.');
+      }
+      return true;
+    } catch (e: any) {
+      const msg = e?.message || 'Could not pair with website.';
+      if (mountedRef.current) {
+        setDiagnostics((d) => ({
+          ...d,
+          qrPairing: method === 'qr' ? 'failed' : d.qrPairing,
+          manualPairing: method === 'manual' ? 'failed' : d.manualPairing,
+          lastError: msg,
+        }));
+        setBanner(msg);
+      }
+      Alert.alert('Pairing Failed', msg);
+      return false;
+    }
+  };
+
+  const handleIncomingRemoteCommand = async (cmd: {
+    command: string;
+    command_id?: string;
+    session_id?: string;
+    payload?: Record<string, any>;
+  }) => {
+    const cmdId = cmd.command_id || `${cmd.command}:${cmd.session_id || Date.now()}`;
+    if (processedCommandIdsRef.current.has(cmdId)) {
+      return;
+    }
+    processedCommandIdsRef.current.add(cmdId);
+    if (processedCommandIdsRef.current.size > 100) {
+      const first = processedCommandIdsRef.current.values().next().value;
+      if (first) processedCommandIdsRef.current.delete(first);
+    }
+
+    if (cmd.command === 'START_PHONE_RECORDING') {
+      const sessionId = cmd.session_id;
+      if (!sessionId) return;
+
+      if (!remoteRecordingEnabledRef.current) {
+        await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'rejected',
+            error_message: 'Remote recording is disabled on the paired phone. Enable it in Band -> Remote Control.',
+          }),
+        }).catch(() => {});
+        return;
+      }
+
+      if (isRecordingRef.current || isStoppingRef.current || isTranscribingRef.current) {
+        await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'rejected',
+            error_message: 'Phone already has an active recording or upload in progress.',
+          }),
+        }).catch(() => {});
+        return;
+      }
+
+      const started = await startRecording({ useBackground: true, silentAlerts: true });
+      const micStatus = await syncMicPermissionStatus();
+      apiFetch('/api/iot/pairing/preferences', {
+        method: 'POST',
+        body: JSON.stringify({ mic_permission_status: micStatus }),
+      }).catch(() => {});
+
+      if (!started) {
+        await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'rejected',
+            error_message: lastRecordErrorRef.current || 'Microphone permission denied or unavailable on phone.',
+          }),
+        }).catch(() => {});
+        return;
+      }
+
+      activeRemoteSessionIdRef.current = sessionId;
+      if (mountedRef.current) {
+        setBanner('Remote recording started via Website 3D Safety Band (phone mic active).');
+      }
+      await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'recording', duration_seconds: 0 }),
+      }).catch(() => {});
+      return;
+    }
+
+    if (cmd.command === 'STOP_PHONE_RECORDING') {
+      const sessionId = cmd.session_id || activeRemoteSessionIdRef.current;
+      if (!isRecordingRef.current) {
+        if (sessionId) {
+          await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+            method: 'POST',
+            body: JSON.stringify({
+              status: 'failed',
+              error_message: 'Phone is not currently recording.',
+            }),
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      if (sessionId) {
+        await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'uploading',
+            duration_seconds: recordSecondsRef.current,
+          }),
+        }).catch(() => {});
+      }
+
+      activeRemoteSessionIdRef.current = null;
+      const transcript = await stopRecording({ skipAnalyze: false });
+      const upload = lastUploadResultRef.current;
+
+      if (sessionId) {
+        if (upload) {
+          await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+            method: 'POST',
+            body: JSON.stringify({
+              status: 'completed',
+              duration_seconds: upload.durationSeconds,
+              recording_id: upload.recordingId,
+              transcript: upload.transcript || transcript || '',
+              ai_analysis: upload.aiAnalysis || null,
+            }),
+          }).catch(() => {});
+        } else {
+          await apiFetch(`/api/iot/remote-recording/${sessionId}/ack`, {
+            method: 'POST',
+            body: JSON.stringify({
+              status: 'failed',
+              duration_seconds: recordSecondsRef.current,
+              error_message: lastRecordErrorRef.current || 'Audio capture or upload failed.',
+            }),
+          }).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    // Other remote simulator events (SOS_HOLD_3S, FALL_SIMULATE, BLE_DISCONNECT_SIM, LOW_BATTERY_SIM, RECORD_TOGGLE)
+    // Never silently start microphone recording for non-recording events.
+    if (mountedRef.current) {
+      setRemoteBandSignal({
+        id: cmdId,
+        command: cmd.command,
+        payload: cmd.payload || {},
+      });
+    }
+  };
+
   useEffect(() => {
     mountedRef.current = true;
     pickDailyMessage();
     loadAll();
+
+    let cancelled = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectAttempt = 0;
+
+    const initRemoteController = async () => {
+      const savedPref = await getRemoteRecordingEnabled();
+      if (!cancelled && mountedRef.current) {
+        setRemoteRecordingEnabled(savedPref);
+        remoteRecordingEnabledRef.current = savedPref;
+      }
+      const micStatus = await syncMicPermissionStatus();
+      await apiFetch('/api/iot/pairing/preferences', {
+        method: 'POST',
+        body: JSON.stringify({ remote_recording_enabled: savedPref, mic_permission_status: micStatus }),
+      }).catch(() => {});
+      await refreshPairingStatus();
+    };
+    initRemoteController();
+
+    const connectWebSocket = async () => {
+      if (cancelled) return;
+      const token = await getToken();
+      if (!token || cancelled) return;
+
+      try {
+        const wsUrl = getIoTWebSocketUrl('mobile');
+        const ws: WebSocket =
+          Platform.OS === 'web'
+            ? new WebSocket(wsUrl)
+            : new (WebSocket as any)(wsUrl, undefined, { headers: { Origin: API_BASE } });
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          reconnectAttempt = 0;
+          ws.send(JSON.stringify({ type: 'auth', token }));
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'auth_ok') {
+              if (mountedRef.current) {
+                setWsConnected(true);
+                setDiagnostics((d) => ({ ...d, wsAuth: 'authenticated', backendReachable: 'connected', protectedAuth: 'valid' }));
+                if (msg.pairing) {
+                  setPairingInfo(msg.pairing);
+                  const devId = msg.pairing.device_id ?? msg.pairing.pairing?.device_id;
+                  if (devId) pairingDeviceIdRef.current = devId;
+                }
+              }
+              if (pingTimer) clearInterval(pingTimer);
+              pingTimer = setInterval(() => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'ping' }));
+                }
+              }, 10000);
+            } else if (msg.type === 'auth_error') {
+              if (mountedRef.current) {
+                setDiagnostics((d) => ({
+                  ...d,
+                  wsAuth: 'failed',
+                  protectedAuth: 'invalid',
+                  lastError: msg.detail || 'WebSocket authentication failed.',
+                }));
+              }
+            } else if (msg.type === 'remote_command') {
+              handleIncomingRemoteCommand(msg);
+            } else if (msg.type === 'pairing_revoked') {
+              if (mountedRef.current) {
+                setBanner('Website pairing was revoked.');
+                refreshPairingStatus();
+              }
+            }
+          } catch {
+            // ignore malformed WS frames
+          }
+        };
+
+        ws.onerror = (err: any) => {
+          if (mountedRef.current) {
+            setDiagnostics((d) => ({
+              ...d,
+              wsAuth: d.wsAuth === 'authenticated' ? d.wsAuth : 'failed',
+              lastError: err?.message || `WebSocket handshake failed (${getIoTWebSocketUrl('mobile')}).`,
+            }));
+          }
+        };
+
+        ws.onclose = () => {
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (mountedRef.current) setWsConnected(false);
+          if (!cancelled) {
+            const delayMs = Math.min(15000, 2000 * Math.pow(2, reconnectAttempt));
+            reconnectAttempt += 1;
+            reconnectTimer = setTimeout(connectWebSocket, delayMs);
+          }
+        };
+      } catch {
+        if (!cancelled) {
+          reconnectTimer = setTimeout(connectWebSocket, 5000);
+        }
+      }
+    };
+
+    connectWebSocket();
+
+    // Lightweight fallback poll only when WS is down and a device is paired
+    fallbackPollTimer = setInterval(async () => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) return;
+      const did = pairingDeviceIdRef.current;
+      if (!did) return;
+      try {
+        const res = await apiFetch<{ commands: Array<any> }>(`/api/iot/devices/${did}/commands`);
+        for (const cmd of res.commands || []) {
+          await handleIncomingRemoteCommand(cmd);
+        }
+      } catch {
+        // ignore transient offline
+      }
+    }, 4000);
+
+    // Handle deep links from QR scan (novelist://pair?code=XXXXXX)
+    const handlePairUrl = (url: string | null | undefined) => {
+      if (!url || !url.includes('pair')) return;
+      const match = url.match(/code=([A-Za-z0-9]+)/i);
+      if (!match?.[1]) return;
+      const code = match[1].toUpperCase();
+      Alert.alert(
+        'Approve Website Pairing?',
+        `Pair this phone with your Novelist website session (Code: ${code})?`,
+        [
+          { text: 'Decline', style: 'cancel' },
+          { text: 'Approve Pairing', onPress: () => { handleApprovePairingCode(code, 'qr'); } },
+        ]
+      );
+    };
+    Linking.getInitialURL().then(handlePairUrl).catch(() => {});
+    const linkSub = Linking.addEventListener('url', (ev) => handlePairUrl(ev.url));
+
     return () => {
+      cancelled = true;
       mountedRef.current = false;
+      linkSub.remove();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      if (fallbackPollTimer) clearInterval(fallbackPollTimer);
+      if (wsRef.current) {
+        try { wsRef.current.close(); } catch {}
+        wsRef.current = null;
+      }
       if (isRecordingRef.current) {
         isRecordingRef.current = false;
+        const activeRemoteId = activeRemoteSessionIdRef.current;
+        activeRemoteSessionIdRef.current = null;
+        if (activeRemoteId) {
+          apiFetch(`/api/iot/remote-recording/${activeRemoteId}/ack`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'failed', error_message: 'Mobile app exited Protected Space.' }),
+          }).catch(() => {});
+        }
         audioRecorder.stop().catch(() => {});
         setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
       }
@@ -232,19 +741,64 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
     }
   };
 
+  useEffect(() => {
+    if (playerStatus.didJustFinish) {
+      setPlayingRecordingId(null);
+    }
+  }, [playerStatus.didJustFinish]);
+
+  const handleTogglePlayRecording = async (recordingId: number) => {
+    if (playingRecordingId === recordingId) {
+      try {
+        audioPlayer.pause();
+      } catch {}
+      setPlayingRecordingId(null);
+      return;
+    }
+    try {
+      const token = await getToken();
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      audioPlayer.replace({
+        uri: `${API_BASE}/api/recordings/${recordingId}/audio`,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      audioPlayer.play();
+      setPlayingRecordingId(recordingId);
+    } catch (e: any) {
+      setPlayingRecordingId(null);
+      setBanner(e?.message || 'Could not play audio recording.');
+    }
+  };
+
   const handleQuickExitPress = async () => {
+    try { audioPlayer.pause(); } catch {}
+    setPlayingRecordingId(null);
+    if (wsRef.current) {
+      try { wsRef.current.close(); } catch {}
+      wsRef.current = null;
+    }
     if (isRecordingRef.current) {
       isRecordingRef.current = false;
       setIsRecording(false);
+      const activeRemoteId = activeRemoteSessionIdRef.current;
+      activeRemoteSessionIdRef.current = null;
+      if (activeRemoteId) {
+        await apiFetch(`/api/iot/remote-recording/${activeRemoteId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'failed', error_message: 'Recording stopped by Quick Exit on phone.' }),
+        }).catch(() => {});
+      }
       await audioRecorder.stop().catch(() => {});
       await releaseMicrophoneSession();
     }
     onQuickExit();
   };
 
-  const startRecording = async (): Promise<boolean> => {
-    if (isRecordingRef.current || isStoppingRef.current || isTranscribing) {
+  const startRecording = async (opts?: { useBackground?: boolean; silentAlerts?: boolean }): Promise<boolean> => {
+    lastRecordErrorRef.current = null;
+    if (isRecordingRef.current || isStoppingRef.current || isTranscribingRef.current) {
       console.log('[VoiceSTT] Ignoring startRecording while busy');
+      lastRecordErrorRef.current = 'Microphone is already recording or uploading.';
       return false;
     }
     setBanner('');
@@ -256,21 +810,55 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       if (!perm.granted) {
         if (perm.canAskAgain === false) {
           const msg = 'Microphone permission is permanently denied. Enable it in device Settings to use voice-to-text.';
+          lastRecordErrorRef.current = msg;
           setBanner(msg);
-          Alert.alert('Microphone Permission Required', msg, [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) },
-          ]);
+          if (!opts?.silentAlerts) {
+            Alert.alert('Microphone Permission Required', msg, [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) },
+            ]);
+          }
         } else {
           const msg = 'Microphone permission was denied. Allow microphone access to detect speech.';
+          lastRecordErrorRef.current = msg;
           setBanner(msg);
-          Alert.alert('Microphone Permission', msg);
+          if (!opts?.silentAlerts) {
+            Alert.alert('Microphone Permission', msg);
+          }
         }
         return false;
       }
 
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await audioRecorder.prepareToRecordAsync(VOICE_RECORDING_OPTIONS);
+      if (opts?.useBackground) {
+        try {
+          await setAudioModeAsync({
+            allowsRecording: true,
+            playsInSilentMode: true,
+            allowsBackgroundRecording: true,
+          });
+          await audioRecorder.prepareToRecordAsync(VOICE_RECORDING_OPTIONS);
+        } catch (bgErr: any) {
+          const bgMsg = bgErr?.message || '';
+          if (/recording service|enableBackgroundRecording|background/i.test(bgMsg)) {
+            console.warn('[VoiceSTT] Background recording service unavailable (Expo Go); falling back to foreground recording.');
+            await setAudioModeAsync({
+              allowsRecording: true,
+              playsInSilentMode: true,
+              allowsBackgroundRecording: false,
+            });
+            await audioRecorder.prepareToRecordAsync(VOICE_RECORDING_OPTIONS);
+          } else {
+            throw bgErr;
+          }
+        }
+      } else {
+        await setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
+          allowsBackgroundRecording: false,
+        });
+        await audioRecorder.prepareToRecordAsync(VOICE_RECORDING_OPTIONS);
+      }
       audioRecorder.record();
       recordSecondsRef.current = 0;
       isRecordingRef.current = true;
@@ -286,19 +874,34 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       const msg = /busy|in use|occupied|focus/i.test(rawMsg)
         ? 'Microphone is currently unavailable or in use by another app.'
         : `Could not start recording: ${rawMsg}`;
+      lastRecordErrorRef.current = msg;
       console.error('[VoiceSTT] startRecording failed:', err);
       setBanner(msg);
-      Alert.alert('Recording Error', msg);
+      if (!opts?.silentAlerts) {
+        Alert.alert('Recording Error', msg);
+      }
       return false;
     }
   };
 
   const stopRecording = async (opts?: { skipAnalyze?: boolean }): Promise<string | null> => {
     if (!isRecordingRef.current || isStoppingRef.current) return null;
+    lastUploadResultRef.current = null;
+    lastRecordErrorRef.current = null;
     isStoppingRef.current = true;
     isRecordingRef.current = false;
     setIsRecording(false);
     setIsTranscribing(true);
+
+    // If user stops locally during a remote session, inform the backend too
+    const localStopRemoteId = activeRemoteSessionIdRef.current;
+    if (localStopRemoteId) {
+      activeRemoteSessionIdRef.current = null;
+      apiFetch(`/api/iot/remote-recording/${localStopRemoteId}/ack`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'uploading', duration_seconds: recordSecondsRef.current }),
+      }).catch(() => {});
+    }
 
     const preStopStatus = (audioRecorder as any).getStatus?.();
     let stopError: string | null = null;
@@ -392,17 +995,37 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       if (!mountedRef.current) return recognizedText || null;
 
       if (stt?.status === 'error') {
+        lastRecordErrorRef.current = stt.error || 'Speech recognition service failed.';
         setBanner(stt.error || 'Speech recognition service failed. Please try again.');
         return null;
       }
 
+      const finalText = recognizedText || typedContext;
+      let analysisResult: any = null;
+
       if (!speechDetected && !recognizedText) {
+        lastUploadResultRef.current = {
+          recordingId: recRes.recording_id,
+          transcript: '',
+          aiAnalysis: null,
+          durationSeconds: durationSecs,
+        };
+        if (localStopRemoteId) {
+          await apiFetch(`/api/iot/remote-recording/${localStopRemoteId}/ack`, {
+            method: 'POST',
+            body: JSON.stringify({
+              status: 'completed',
+              duration_seconds: durationSecs,
+              recording_id: recRes.recording_id,
+              transcript: '',
+            }),
+          }).catch(() => {});
+        }
         setBanner('No speech detected in the recording. Please speak clearly into the microphone and try again.');
         await loadAll();
         return null;
       }
 
-      const finalText = recognizedText || typedContext;
       if (speechDetected && recognizedText) {
         setLastTranscript({ text: recognizedText, language: detectedLang });
         setVoiceNoteText((prev) => {
@@ -413,11 +1036,12 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       }
 
       if (!opts?.skipAnalyze && finalText) {
-        const analysis = await apiFetch<any>('/api/detection/analyze', {
+        analysisResult = await apiFetch<any>('/api/detection/analyze', {
           method: 'POST',
           body: JSON.stringify({
             title: `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mobile Voice Note (${durationLabel})`,
             transcript: finalText,
+            recording_id: recRes.recording_id,
             mode: safetyMode,
             use_local_ai: true,
           }),
@@ -426,7 +1050,26 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
           console.warn('[VoiceSTT] Analysis request failed:', err?.message || err);
           return null;
         });
-        if (analysis && mountedRef.current) setVoiceResult(analysis);
+        if (analysisResult && mountedRef.current) setVoiceResult(analysisResult);
+      }
+
+      lastUploadResultRef.current = {
+        recordingId: recRes.recording_id,
+        transcript: finalText,
+        aiAnalysis: analysisResult,
+        durationSeconds: durationSecs,
+      };
+      if (localStopRemoteId) {
+        await apiFetch(`/api/iot/remote-recording/${localStopRemoteId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'completed',
+            duration_seconds: durationSecs,
+            recording_id: recRes.recording_id,
+            transcript: finalText,
+            ai_analysis: analysisResult,
+          }),
+        }).catch(() => {});
       }
 
       if (mountedRef.current) {
@@ -440,6 +1083,17 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       return finalText || null;
     } catch (e: any) {
       console.error('[VoiceSTT] Upload/transcription error:', e);
+      lastRecordErrorRef.current = e?.message || 'Unable to transcribe audio.';
+      if (localStopRemoteId) {
+        await apiFetch(`/api/iot/remote-recording/${localStopRemoteId}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: 'failed',
+            duration_seconds: durationSecs,
+            error_message: lastRecordErrorRef.current,
+          }),
+        }).catch(() => {});
+      }
       if (mountedRef.current) {
         setBanner(e?.message || 'Unable to transcribe audio. Check your connection and try again.');
       }
@@ -865,13 +1519,34 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
                   </View>
                   <Text style={styles.meta}>{rec.recording_date} • {rec.recording_time} • {rec.duration}</Text>
                   <Text style={styles.transcript}>{rec.transcription || 'No transcript available.'}</Text>
-                  <TouchableOpacity
-                    style={styles.chipBtn}
-                    onPress={() => setBanner(`Audio file reference: ${rec.file_reference} (${rec.recording_status})`)}
-                  >
-                    <Play size={13} color="#1d4ed8" />
-                    <Text style={{ fontSize: 12, fontWeight: '600', color: '#1d4ed8' }}>Status: {rec.recording_status}</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <TouchableOpacity
+                      style={[
+                        styles.chipBtn,
+                        playingRecordingId === rec.recording_id && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+                      ]}
+                      onPress={() => handleTogglePlayRecording(rec.recording_id)}
+                    >
+                      {playingRecordingId === rec.recording_id ? (
+                        <Square size={13} color="#fff" />
+                      ) : (
+                        <Play size={13} color="#1d4ed8" />
+                      )}
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '600',
+                          color: playingRecordingId === rec.recording_id ? '#fff' : '#1d4ed8',
+                        }}
+                      >
+                        {playingRecordingId === rec.recording_id ? 'Stop' : 'Play Audio'}
+                      </Text>
+                    </TouchableOpacity>
+                    <Text style={styles.meta}>
+                      {playingRecordingId === rec.recording_id ? 'Playing…' : `Status: ${rec.recording_status}`}
+                    </Text>
+                  </View>
+                  {rec.local_ai_report && <LocalAiReportCardMobile report={rec.local_ai_report} />}
                 </View>
               ))
             )}
@@ -1402,6 +2077,20 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
               onStopNativeRecording={() => stopRecording({ skipAnalyze: true })}
               onDataChanged={loadAll}
               onBanner={setBanner}
+              wsConnected={wsConnected}
+              pairingInfo={pairingInfo}
+              remoteRecordingEnabled={remoteRecordingEnabled}
+              onToggleRemoteRecording={handleToggleRemoteRecording}
+              onApprovePairingCode={(code) => handleApprovePairingCode(code, 'manual')}
+              onRevokePairing={async () => {
+                await apiFetch('/api/iot/pairing/revoke', { method: 'POST' }).catch(() => {});
+                await refreshPairingStatus();
+              }}
+              remoteBandSignal={remoteBandSignal}
+              diagnostics={diagnostics}
+              onRunDiagnostics={runDiagnostics}
+              apiBase={API_BASE}
+              username={user.username}
             />
           )}
         </Tab.Screen>

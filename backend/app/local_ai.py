@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -7,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3.5:4b"
+DEFAULT_ILMU_BASE_URL = "https://api.ilmu.ai/v1"
+DEFAULT_ILMU_CHAT_MODEL = "ilmu-mini-v3.3"
 
 SYSTEM_PROMPT = """You are a private, local AI assistant inside Novelist, a discreet safety and documentation app.
 Your role is to analyze conversation transcripts (which may be in English, Bahasa Melayu, or Manglish / mixed Malay-English) along with any surrounding context, and identify POTENTIAL verbal abuse or threats/intimidation.
@@ -40,8 +43,10 @@ CRITICAL RULES:
 
 class LocalQwenAnalyzer:
     """
-    Local-only AI analyzer using Qwen3-4B Instruct (Q4_K_M) via Ollama.
-    Never sends recordings or transcripts to external cloud APIs.
+    AI analyzer supporting:
+      1. ILMU AI Platform (YTL AI Labs, e.g. ilmu-mini-v3.3) via OpenAI-compatible API
+         when ILMU_API_KEY is configured (recommended for cloud deployments like Render).
+      2. Local-only Qwen3-4B Instruct (Q4_K_M) via Ollama when running locally without ILMU_API_KEY.
     """
 
     def __init__(
@@ -49,13 +54,123 @@ class LocalQwenAnalyzer:
         base_url: Optional[str] = None,
         model: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
+        ilmu_api_key: Optional[str] = None,
     ) -> None:
-        self.base_url = (base_url or os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_URL)).rstrip("/")
-        self.model = model or os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
+        self.ilmu_api_key = (
+            ilmu_api_key if ilmu_api_key is not None else os.getenv("ILMU_API_KEY", "")
+        ).strip()
+        # Explicit base_url preserves Ollama behavior in tests / custom local setups
+        if self.ilmu_api_key and base_url is None:
+            self.provider = "ilmu"
+            self.base_url = os.getenv("ILMU_BASE_URL", DEFAULT_ILMU_BASE_URL).strip().rstrip("/")
+            self.model = (model or os.getenv("ILMU_CHAT_MODEL", DEFAULT_ILMU_CHAT_MODEL)).strip()
+        else:
+            self.provider = "ollama"
+            self.base_url = (base_url or os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_URL)).strip().rstrip("/")
+            self.model = (model or os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)).strip()
         self.timeout_seconds = timeout_seconds or int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "45"))
 
+    def _chat_request(
+        self,
+        messages: List[Dict[str, Any]],
+        temperature: float = 0.1,
+        json_mode: bool = False,
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Send a chat completion request to either ILMU API or local Ollama and return the assistant message dict."""
+        if self.provider == "ilmu":
+            url = f"{self.base_url}/chat/completions"
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.ilmu_api_key}",
+            }
+            payload: Dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": temperature,
+            }
+            if tools:
+                payload["tools"] = tools
+            elif json_mode:
+                payload["response_format"] = {"type": "json_object"}
+
+            def _send(p: Dict[str, Any]) -> Dict[str, Any]:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(p).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                choices = raw.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    return choices[0].get("message") or {}
+                return {}
+
+            try:
+                return _send(payload)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 400 and "response_format" in payload:
+                    payload.pop("response_format", None)
+                    return _send(payload)
+                raise
+
+        # Default: local Ollama /api/chat
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "think": False,
+            "options": {"temperature": temperature},
+        }
+        if tools:
+            payload["tools"] = tools
+        if json_mode and not tools:
+            payload["format"] = "json"
+
+        url = f"{self.base_url}/api/chat"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        return raw.get("message") or {}
+
     def check_status(self) -> Dict[str, Any]:
-        """Check whether the local Ollama server is reachable and if the configured model is available."""
+        """Check whether the configured AI backend (ILMU API or local Ollama) is reachable."""
+        if self.provider == "ilmu":
+            url = f"{self.base_url}/models"
+            req = urllib.request.Request(
+                url,
+                headers={"Authorization": f"Bearer {self.ilmu_api_key}"},
+                method="GET",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    models = [m.get("id", "") for m in data.get("data", []) if isinstance(m, dict)]
+                    model_loaded = (not models) or any(m == self.model for m in models)
+                    return {
+                        "ollama_online": True,
+                        "provider": "ilmu",
+                        "model_configured": self.model,
+                        "model_available": model_loaded,
+                        "available_models": models,
+                    }
+            except Exception as exc:
+                return {
+                    "ollama_online": False,
+                    "provider": "ilmu",
+                    "model_configured": self.model,
+                    "model_available": False,
+                    "available_models": [],
+                    "error": f"ILMU API is unavailable: {exc}",
+                }
+
         url = f"{self.base_url}/api/tags"
         req = urllib.request.Request(url, method="GET")
         try:
@@ -68,6 +183,7 @@ class LocalQwenAnalyzer:
                 )
                 return {
                     "ollama_online": True,
+                    "provider": "ollama",
                     "model_configured": self.model,
                     "model_available": model_loaded,
                     "available_models": models,
@@ -75,6 +191,7 @@ class LocalQwenAnalyzer:
         except Exception as exc:
             return {
                 "ollama_online": False,
+                "provider": "ollama",
                 "model_configured": self.model,
                 "model_available": False,
                 "available_models": [],
@@ -108,41 +225,27 @@ class LocalQwenAnalyzer:
         if language_hint and language_hint.strip():
             user_prompt_parts.append(f"Language hint: {language_hint.strip()}")
 
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": "\n\n".join(user_prompt_parts)},
-            ],
-            "stream": False,
-            "think": False,
-            "format": "json",
-            "options": {
-                "temperature": 0.1,
-            },
-        }
-
-        url = f"{self.base_url}/api/chat"
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "\n\n".join(user_prompt_parts)},
+        ]
 
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-                content = raw.get("message", {}).get("content", "{}")
-                parsed = self._parse_model_json(content)
-                return self._normalize_report(parsed)
+            msg = self._chat_request(messages=messages, temperature=0.1, json_mode=True)
+            content = msg.get("content", "{}") or "{}"
+            parsed = self._parse_model_json(content)
+            return self._normalize_report(parsed)
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:240]
+            return self._offline_fallback(
+                f"AI service returned HTTP {exc.code}: {err_body or exc.reason}"
+            )
         except urllib.error.URLError as exc:
-            return self._offline_fallback(f"Local Ollama service is offline or unreachable ({exc.reason}).")
+            return self._offline_fallback(f"AI service is offline or unreachable ({exc.reason}).")
         except TimeoutError:
-            return self._offline_fallback("Local AI analysis timed out. The rest of Novelist continues to work normally.")
+            return self._offline_fallback("AI analysis timed out. The rest of Novelist continues to work normally.")
         except Exception as exc:
-            return self._offline_fallback(f"Local AI analysis could not complete: {exc}")
+            return self._offline_fallback(f"AI analysis could not complete: {exc}")
 
     def run_support_agent(
         self,
@@ -226,28 +329,14 @@ class LocalQwenAnalyzer:
         ]
 
         tools_used: List[str] = []
-        url = f"{self.base_url}/api/chat"
 
         try:
             for _ in range(max_steps):
-                payload = {
-                    "model": self.model,
-                    "messages": messages,
-                    "tools": tools_schema,
-                    "stream": False,
-                    "think": False,
-                    "options": {"temperature": 0.2},
-                }
-                req = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
+                msg = self._chat_request(
+                    messages=messages,
+                    temperature=0.2,
+                    tools=tools_schema,
                 )
-                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
-
-                msg = raw.get("message", {})
                 tool_calls = msg.get("tool_calls") or []
                 if not tool_calls:
                     content = (msg.get("content") or "").strip()
@@ -274,25 +363,14 @@ class LocalQwenAnalyzer:
                             result = {"error": str(tool_exc)}
                     else:
                         result = {"error": f"Unknown tool: {name}"}
-                    messages.append({"role": "tool", "content": json.dumps(result)})
+                    tool_msg: Dict[str, Any] = {"role": "tool", "content": json.dumps(result)}
+                    if tc.get("id"):
+                        tool_msg["tool_call_id"] = tc["id"]
+                    messages.append(tool_msg)
 
             # Final synthesis call if max_steps reached with tool calls
-            final_payload = {
-                "model": self.model,
-                "messages": messages,
-                "stream": False,
-                "think": False,
-                "options": {"temperature": 0.2},
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(final_payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-            content = (raw.get("message", {}).get("content") or "").strip()
+            final_msg = self._chat_request(messages=messages, temperature=0.2)
+            content = (final_msg.get("content") or "").strip()
             if content:
                 return self._parse_agent_response(content, tools_used)
             return None
@@ -328,44 +406,32 @@ class LocalQwenAnalyzer:
         if not question or not question.strip():
             return None
 
-        payload = {
-            "model": self.model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a calm, supportive, non-judgmental safety guide in Novelist (Malaysia). "
-                        "Respond briefly (2-3 sentences) in plain text. Never blame the user or conclude anyone is an abuser. "
-                        "Support English, Bahasa Melayu, and Manglish."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": f"User context: {state_summary}\n\nUser question: {question.strip()}",
-                },
-            ],
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0.3},
-        }
-        url = f"{self.base_url}/api/chat"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a calm, supportive, non-judgmental safety guide in Novelist (Malaysia). "
+                    "Respond briefly (2-3 sentences) in plain text. Never blame the user or conclude anyone is an abuser. "
+                    "Support English, Bahasa Melayu, and Manglish."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"User context: {state_summary}\n\nUser question: {question.strip()}",
+            },
+        ]
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-                content = raw.get("message", {}).get("content", "").strip()
-                return content or None
+            msg = self._chat_request(messages=messages, temperature=0.3)
+            content = (msg.get("content") or "").strip()
+            return content or None
         except Exception as exc:
             print(f"[LocalAI] generate_support_guidance error: {exc}")
             return None
 
     def _parse_model_json(self, content: str) -> Dict[str, Any]:
         text = content.strip()
+        # Strip reasoning <think>...</think> blocks if emitted by a reasoning model
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
         # Strip markdown code fences if the model included them
         if text.startswith("```"):
             lines = text.splitlines()
@@ -374,7 +440,15 @@ class LocalQwenAnalyzer:
             if lines and lines[-1].strip() == "```":
                 lines = lines[:-1]
             text = "\n".join(lines).strip()
-        return json.loads(text)
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            # Fallback: extract outermost JSON object if surrounded by extra text
+            start = text.find("{")
+            end = text.rfind("}")
+            if start != -1 and end != -1 and end > start:
+                return json.loads(text[start : end + 1])
+            raise
 
     def _normalize_report(self, parsed: Dict[str, Any]) -> Dict[str, Any]:
         raw_findings = parsed.get("findings", [])

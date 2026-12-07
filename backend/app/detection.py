@@ -1,5 +1,10 @@
+import json
+import mimetypes
 import os
 import re
+import urllib.error
+import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -48,6 +53,108 @@ class TranscriptionService:
             self._whisper_model = WhisperModel(model_size, device="cpu", compute_type="int8")
         return self._whisper_model
 
+    def _transcribe_with_ilmu(
+        self,
+        file_path: str,
+        filename: str,
+        whisper_lang: Optional[str],
+        manual_clean: str,
+    ) -> dict:
+        boundary = f"----NovelistIlmuBoundary{uuid.uuid4().hex}"
+        safe_name = os.path.basename(filename or file_path) or "recording.m4a"
+        content_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+
+        with open(file_path, "rb") as f:
+            audio_bytes = f.read()
+
+        parts: List[bytes] = []
+
+        def add_field(name: str, value: str) -> None:
+            parts.append(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n".encode("utf-8")
+            )
+
+        add_field("model", self.model)
+        add_field("response_format", "json")
+        if whisper_lang:
+            add_field("language", whisper_lang)
+
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+        )
+        parts.append(audio_bytes)
+        parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+
+        timeout_sec = int(os.getenv("ILMU_ASR_TIMEOUT_SECONDS", "60"))
+        req = urllib.request.Request(
+            self.endpoint,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                raw_text = resp.read().decode("utf-8", errors="replace").strip()
+            try:
+                data = json.loads(raw_text)
+                text = str(data.get("text", "")).strip()
+                detected_lang = str(data.get("language") or whisper_lang or "en/ms")
+            except json.JSONDecodeError:
+                text = raw_text
+                detected_lang = whisper_lang or "en/ms"
+
+            if text:
+                return {
+                    "model": self.model,
+                    "language": detected_lang,
+                    "text": text,
+                    "is_mock": False,
+                    "speech_detected": True,
+                    "status": "ok",
+                }
+            print(f"[STT] ILMU ASR detected no speech in {safe_name}")
+            return {
+                "model": self.model,
+                "language": detected_lang,
+                "text": manual_clean,
+                "is_mock": False,
+                "speech_detected": False,
+                "status": "no_speech",
+            }
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            print(f"[STT] ILMU ASR HTTP {exc.code} for {safe_name}: {err_body}")
+            return {
+                "model": self.model,
+                "language": whisper_lang or "en/ms",
+                "text": manual_clean,
+                "is_mock": False,
+                "speech_detected": False,
+                "status": "error",
+                "error": f"ILMU ASR error ({exc.code}): {err_body or exc.reason}",
+            }
+        except Exception as exc:
+            print(f"[STT] ILMU ASR error for {safe_name}: {exc}")
+            return {
+                "model": self.model,
+                "language": whisper_lang or "en/ms",
+                "text": manual_clean,
+                "is_mock": False,
+                "speech_detected": False,
+                "status": "error",
+                "error": f"ILMU ASR request failed: {exc}",
+            }
+
     def transcribe(
         self,
         filename: str,
@@ -81,6 +188,14 @@ class TranscriptionService:
                     "status": "empty_audio",
                     "error": "Recorded audio file is empty.",
                 }
+
+            if self.api_key:
+                return self._transcribe_with_ilmu(
+                    file_path=file_path,
+                    filename=filename,
+                    whisper_lang=whisper_lang,
+                    manual_clean=manual_clean,
+                )
 
             try:
                 model = self._get_whisper_model()

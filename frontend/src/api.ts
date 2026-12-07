@@ -1,4 +1,9 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').trim().replace(/\/+$/, '');
+
+export function getIoTWebSocketUrl(clientType: 'web' | 'mobile' = 'web'): string {
+  const wsBase = API_BASE.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:').replace(/\/+$/, '');
+  return `${wsBase}/api/iot/ws?client_type=${clientType}`;
+}
 
 export function getToken(): string | null {
   return localStorage.getItem('novelist_token');
@@ -33,8 +38,22 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
       clearSession();
       window.dispatchEvent(new CustomEvent('novelist:unauthorized'));
     }
-    const err = await res.json().catch(() => ({ detail: 'Request failed' }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
+    const rawText = await res.text().catch(() => '');
+    let message = `HTTP ${res.status}`;
+    if (rawText) {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (typeof parsed?.detail === 'string') {
+          message = parsed.detail;
+        } else if (Array.isArray(parsed?.detail) && parsed.detail.length > 0) {
+          message = parsed.detail.map((d: any) => d?.msg || JSON.stringify(d)).join('; ');
+        }
+      } catch {
+        const snippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+        message = snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`;
+      }
+    }
+    throw new Error(message);
   }
   return res.json();
 }

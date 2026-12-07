@@ -84,6 +84,47 @@ export interface TelemetryReading {
   rollDeg: number;
 }
 
+export interface RemoteRecordingSession {
+  session_id: string;
+  user_id: number;
+  device_id: number;
+  command_id: string;
+  source: string;
+  status:
+    | 'requested'
+    | 'recording'
+    | 'stopping'
+    | 'uploading'
+    | 'transcribing'
+    | 'completed'
+    | 'failed'
+    | 'rejected';
+  error_message: string;
+  recording_id?: number | null;
+  transcript: string;
+  ai_analysis?: any;
+  duration_seconds: number;
+  started_at?: string | null;
+  stopped_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface PhonePairingStatus {
+  paired: boolean;
+  pairing_status?: 'unpaired' | 'pending' | 'paired' | 'revoked' | 'expired';
+  device_id?: number | null;
+  user_id?: number | null;
+  phone_connected: boolean;
+  remote_recording_enabled: boolean;
+  mic_permission_status: 'granted' | 'denied' | 'permanently_denied' | 'unknown';
+  phone_name?: string | null;
+  last_connected_at?: string | null;
+  pending_code?: string | null;
+  pending_expires_at?: string | null;
+  active_session?: RemoteRecordingSession | null;
+  latest_session?: RemoteRecordingSession | null;
+}
+
 export const HARDWARE_COMPONENTS: HardwareComponentSpec[] = [
   {
     id: 'esp32',

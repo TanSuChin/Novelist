@@ -71,9 +71,9 @@ Novelist pairs a realistic literary reader surface (**Decoy Mode**) with an isol
 6. **Safety & Wellbeing Shield & Malaysia AI Support Guide**
    - **How it works:** Users log daily mood (`calm`, `hopeful`, `anxious`, `overwhelmed`, `hurt`), stress (`0–100`), and reflections. Hearts (`0–5`) adjust based on emotional/physical incidents, high stress, and calmer check-ins. Users can also query a compassionate Malaysia AI Support Guide (`POST /api/wellbeing/ai-coach`) and view verified Malaysian helplines (Talian Kasih `15999`, PDRM `999`, WAO `+603-3000 8858`, Befrienders `+603-7627 2929`, MOH HEAL `15555`) and Malaysia/WHO statistics.
    - **Purpose & Benefit:** Supports ongoing emotional wellbeing and quick access to real Malaysian crisis support.
-7. **Novelist Safety Band (BLE Wearable + Full Simulator)**
-   - **How it works:** Implements an ESP32 BLE GATT protocol (`hardware/esp32_safety_band/`) with Record toggle, 3-second SOS hold, IMU fall detection (`>2.8g` + `>55°`), haptic/LED commands, and 6 interactive simulation scenarios on Web and Mobile (`react-native-ble-plx` in Expo Development Builds, automatic Simulation Mode fallback in Expo Go).
-   - **Purpose & Benefit:** Enables hands-free recording and cancellable emergency countdowns while keeping trusted-contact exclusion (`exclude_abuser_linked`) enforced server-side.
+7. **Novelist Safety Band (Website Remote Controller + BLE Wearable + Simulator)**
+   - **How it works:** In **Real Device Mode**, the website's 3D Safety Band acts as a real-time remote controller paired to your smartphone via a 6-character / QR pairing code and an authenticated WebSocket (`WS /api/iot/ws`). Pressing **Record** on the website sends `START_PHONE_RECORDING` to the paired mobile app, which activates the phone's own microphone via `expo-audio`, streams status acknowledgements back to the website, and uploads the audio for `faster-whisper` transcription and `qwen3.5:4b` analysis. Physical ESP32 BLE GATT (`hardware/esp32_safety_band/`) and 6 browser/mobile simulator scenarios remain fully supported.
+   - **Purpose & Benefit:** Lets you trigger and monitor real smartphone audio capture from the 3D Safety Band interface without using the browser's microphone, while requiring explicit phone pairing, user opt-in (`Allow Website 3D Band to Record via Phone Mic`), and OS microphone permissions.
 
 ### Feature Implementation Status
 
@@ -98,7 +98,7 @@ Novelist follows a decoupled client-server architecture:
 - **Frontend (Web PWA — `frontend/`):** React 19 + TypeScript + Vite single-page application styled with Tailwind CSS v4, featuring `recharts` analytics, `three`/`@react-three/fiber` 3D Safety Band visualization, and `vite-plugin-pwa` offline shell support. Communicates with the backend via `VITE_API_BASE_URL` (`frontend/src/api.ts`).
 - **Mobile App (`mobile/`):** Expo SDK 58 / React Native 0.88 application using `@react-navigation/bottom-tabs`, `expo-secure-store` for token storage, `expo-audio` for microphone recording, `XMLHttpRequest` (`apiUpload`) for native multipart audio uploads, and `react-native-ble-plx` for BLE hardware communication. Communicates with the backend via `EXPO_PUBLIC_API_URL` (`mobile/src/api.ts`, defaulting to `http://10.0.2.2:8000` on Android emulator).
 - **Backend (`backend/`):** FastAPI application (`app/main.py`) with modular routers (`app/iot.py`), HMAC-SHA256 token verification (`app/auth.py`), local SQLite storage (`app/database.py`), STT & Three-Indicator heuristics (`app/detection.py`), and local Ollama LLM integration (`app/local_ai.py`).
-- **Database (`backend/novelist.db`):** Local SQLite database with 15 tables (`users`, `incidents`, `audio_recordings`, `detection_indicators`, `reports`, `trusted_contacts`, `emergency_notifications`, `supportive_messages`, `saved_messages`, `daily_checkins`, `user_safety_preferences`, `ai_analyses`, `iot_devices`, `iot_device_status`, `iot_events`) and foreign-key cascades enabled.
+- **Database (`backend/novelist.db`):** Local SQLite database with 17 tables (`users`, `incidents`, `audio_recordings`, `detection_indicators`, `reports`, `trusted_contacts`, `emergency_notifications`, `supportive_messages`, `saved_messages`, `daily_checkins`, `user_safety_preferences`, `ai_analyses`, `iot_devices`, `iot_device_status`, `iot_events`, `phone_pairings`, `remote_recording_sessions`) and foreign-key cascades enabled.
 - **AI/ML & Hardware:** `faster-whisper` transcribes audio files saved to `backend/audio_storage/`; `LocalQwenAnalyzer` queries Ollama (`http://localhost:11434`); the ESP32-C3/S3 Safety Band communicates over BLE GATT (`6e400001-b5a3-f393-e0a9-e50e24dcca9e`) with the mobile app.
 
 ```mermaid
@@ -181,6 +181,7 @@ Novelist/
 │   └── tests/
 │       ├── test_iot_and_security.py   # Auth isolation, ownership, SOS/fall lifecycle tests
 │       ├── test_local_ai.py           # EN/BM/Manglish AI output & offline fallback tests
+│       ├── test_remote_band.py        # Phone pairing, WebSocket remote commands & idempotency tests
 │       └── test_stt.py                # Audio upload, empty/silent audio, and Whisper STT tests
 ├── frontend/                          # React + Vite + Tailwind Web PWA
 │   ├── package.json                   # Scripts: dev, build, lint, preview
@@ -346,7 +347,7 @@ Novelist uses **SQLite**, which requires no separate installation or manual migr
 
 1. When the FastAPI backend starts (`@app.on_event("startup")`), `init_db()` in `backend/app/database.py` automatically:
    - Creates `backend/novelist.db` and `backend/audio_storage/`.
-   - Creates all 15 relational tables if they do not exist.
+   - Creates all 17 relational tables if they do not exist.
    - Seeds 13 supportive messages and a realistic demo account (`demo_reader`) with simulated Scenarios A, B, and D.
 2. You can also initialize/verify the database manually without starting the web server:
 
@@ -466,7 +467,15 @@ Press `Ctrl + C` in each terminal window to cleanly shut down Expo, Vite, Uvicor
      - **Voice Note & Mode:** Choose **Silent Mode** or **Siren Mode**, select speech language (**Auto (EN / BM)**, **English**, or **Bahasa Melayu**), tap **Start Voice Note**, speak, and tap **Stop & Save** to transcribe audio via `faster-whisper` and analyze it.
      - **Trusted Contacts:** Add emergency contacts and mark any abuser-linked contact as excluded from emergency alerts.
    - **Band (Novelist Safety Band):** Run the 6 built-in IoT simulator scenarios (Record toggle, SOS countdown, accidental SOS cancel, IMU fall detection, BLE disconnect, low battery) or pair a physical ESP32 band via an Expo Development Build.
-6. **Quick Exit / Log Out:**
+6. **Remote Smart Band Recording (Website 3D Band -> Real Phone Mic):**
+   - Switch the Website Safety Band header to **Real Device Mode**.
+   - In the **Phone Connection** panel, click **Pair Phone (QR)** to generate a 5-minute QR code and 6-character pairing code.
+   - Open Novelist on your phone -> **Band** tab -> **Website 3D Band Remote Control**:
+     1. Enable **Allow Website 3D Band to Record via Phone Mic** (grants microphone permission).
+     2. Enter the 6-character code (or scan the QR code `novelist://pair?code=...`) and tap **Pair Phone** -> **Approve**.
+   - Click **Press Record Button** (or the left button on the 3D band) on the website: the website waits for the phone's `ack(recording)` before turning the 3D LED red and starting the timer.
+   - Speak into the phone, then click **Stop Recording** on the website to upload the `.m4a` audio from the phone, transcribe it with `faster-whisper`, and display the transcript + Qwen AI report on both devices.
+7. **Quick Exit / Log Out:**
    - Click **Quick Exit** in the header at any time to immediately return to the Decoy Novel Reader (note: Quick Exit stops active mobile recording, though browser history is not erased).
    - To sign out completely, open Account Settings on the Decoy screen and click **Sign Out**.
 
@@ -578,7 +587,12 @@ All protected endpoints require `Authorization: Bearer <protected_token>` return
 | `POST` / `GET` | `/api/iot/events` | Protected | Log or list device events (`recording_started`, `sos_triggered`, `fall_detected`, etc.) |
 | `POST` | `/api/iot/events/{event_id}/confirm` | Protected | Confirm SOS/fall escalation (respects `exclude_abuser_linked` and Twilio config) |
 | `POST` | `/api/iot/events/{event_id}/cancel` | Protected | Cancel active SOS or fall countdown before alert dispatch |
-| `POST` / `GET` | `/api/iot/devices/{id}/command`, `/api/iot/devices/{id}/commands` | Protected | Queue or poll hardware commands (`HAPTIC_SHORT`, `LED_RECORD_ON`, etc.) |
+| `POST` / `GET` | `/api/iot/devices/{id}/command`, `/api/iot/devices/{id}/commands` | Protected | Queue/push idempotent remote commands (`START_PHONE_RECORDING`, `STOP_PHONE_RECORDING`, `SOS_HOLD_3S`, `FALL_SIMULATE`, etc.) or poll fallback |
+| `POST` | `/api/iot/pairing/create` | Protected | Generate a 5-minute 6-char pairing code & QR payload (`novelist://pair?code=...`) |
+| `POST` | `/api/iot/pairing/approve` | Protected | Mobile approves pairing and registers phone name, opt-in status, and mic permission |
+| `GET` / `POST` | `/api/iot/pairing/status`, `/api/iot/pairing/preferences`, `/api/iot/pairing/revoke` | Protected | Query connection/active session state, sync mobile opt-in/mic permissions, or unpair phone |
+| `POST` / `GET` | `/api/iot/remote-recording/{session_id}/ack`, `/api/iot/remote-recording/{session_id}` | Protected | Mobile lifecycle acknowledgements (`recording`, `rejected`, `uploading`, `completed`, `failed`) |
+| `WS` | `/api/iot/ws?client_type=web\|mobile` | Protected (JSON auth frame) | Real-time command delivery, heartbeats (`ping`/`pong`), pairing updates, and session sync |
 
 ---
 
@@ -609,9 +623,10 @@ python -m pytest -v
 Includes:
 - `tests/test_iot_and_security.py` — Protected route enforcement against decoy tokens, incident ownership checks, IoT SOS/fall cancellation, and contact exclusion.
 - `tests/test_local_ai.py` — Structured JSON validation for English, Bahasa Melayu, and Manglish transcripts, offline Ollama fallback safety, and AI support coach behavior.
+- `tests/test_remote_band.py` — Phone pairing, WebSocket auth & command routing, idempotency, opt-in/mic permission enforcement, and remote recording session completion tests.
 - `tests/test_stt.py` — End-to-end `/api/recordings` tests verifying English speech transcription, silent WAV `no_speech` detection without hallucination, 0-byte empty file handling, and `.m4a` extension preservation.
 
-*(Verified: 10/10 tests passing.)*
+*(Verified: 13/13 tests passing.)*
 
 ### Web Frontend Lint & Production Build
 
@@ -709,7 +724,8 @@ Configured via `mobile/eas.json`:
 ### Known Limitations
 - **Manglish & Bahasa Melayu STT Accuracy:** `WHISPER_MODEL_SIZE=base` works reliably for English and basic Malay, but code-switched Manglish benefits from upgrading to `WHISPER_MODEL_SIZE=small` or `medium` (higher RAM/CPU requirement).
 - **On-Device Offline STT:** Mobile audio capture works locally, while transcription requires connectivity to the FastAPI backend.
-- **OS Background Restrictions:** Android and iOS restrict continuous background microphone recording and background BLE execution; Safety Band recording operates during active foreground sessions.
+- **OS Background Restrictions & Background Recording:** `mobile/app.json` configures `expo-audio` with `enableBackgroundRecording: true` and `FOREGROUND_SERVICE_MICROPHONE`. Applying native foreground-service/background-audio manifests requires building an Expo Development Build (`npx expo prebuild` / `eas build`); in Expo Go or when an app is force-closed/terminated by the OS, the phone cannot accept remote commands until reopened.
+- **Physical Phone Required for Live Mic & Background Tests:** Automated `pytest` + WebSocket integration tests verify pairing, idempotency, permission checks, and recording upload; live physical-phone background minimization and real mic capture require testing on a physical Android/iOS device.
 - **Quick Exit Scope:** Clicking Quick Exit hides the Protected Space immediately, but does not erase browser history or OS recent-app thumbnails.
 
 ---

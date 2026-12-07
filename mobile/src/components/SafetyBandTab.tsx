@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   TouchableOpacity,
   Vibration,
   View,
@@ -43,6 +44,25 @@ interface SafetyBandTabProps {
   onStopNativeRecording: () => Promise<string | null>;
   onDataChanged: () => void;
   onBanner: (msg: string) => void;
+  wsConnected?: boolean;
+  pairingInfo?: any;
+  remoteRecordingEnabled?: boolean;
+  onToggleRemoteRecording?: (enabled: boolean) => Promise<void>;
+  onApprovePairingCode?: (code: string) => Promise<boolean>;
+  onRevokePairing?: () => Promise<void>;
+  remoteBandSignal?: { id: string; command: string; payload?: Record<string, any> } | null;
+  diagnostics?: {
+    backendReachable: 'unknown' | 'connected' | 'failed';
+    protectedAuth: 'unknown' | 'valid' | 'invalid';
+    wsAuth: 'unknown' | 'authenticated' | 'failed';
+    qrPairing: 'not_tested' | 'success' | 'failed';
+    manualPairing: 'not_tested' | 'success' | 'failed';
+    micPermission: 'granted' | 'denied' | 'permanently_denied' | 'unknown';
+    lastError: string;
+  };
+  onRunDiagnostics?: () => Promise<void>;
+  apiBase?: string;
+  username?: string;
 }
 
 const HARDWARE_SPECS = [
@@ -66,6 +86,17 @@ export const SafetyBandTab: React.FC<SafetyBandTabProps> = ({
   onStopNativeRecording,
   onDataChanged,
   onBanner,
+  wsConnected = false,
+  pairingInfo,
+  remoteRecordingEnabled = false,
+  onToggleRemoteRecording,
+  onApprovePairingCode,
+  onRevokePairing,
+  remoteBandSignal,
+  diagnostics,
+  onRunDiagnostics,
+  apiBase,
+  username,
 }) => {
   const bleGatewayRef = useRef<SafetyBandBleGateway | null>(null);
   if (!bleGatewayRef.current) bleGatewayRef.current = new SafetyBandBleGateway();
@@ -103,10 +134,14 @@ export const SafetyBandTab: React.FC<SafetyBandTabProps> = ({
   const [activeFallEventId, setActiveFallEventId] = useState<number | null>(null);
   const [telemetry, setTelemetry] = useState({ magG: 0.99, gyroDps: 4, pitch: 6, roll: 2, phase: 'Normal Posture' });
 
-  // BLE scanning
+  // BLE scanning & Website Remote Pairing
   const [scanning, setScanning] = useState(false);
   const [scannedBands, setScannedBands] = useState<ScannedBandDevice[]>([]);
   const [scenarioHint, setScenarioHint] = useState('');
+  const [pairCodeInput, setPairCodeInput] = useState('');
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const lastRemoteSignalIdRef = useRef<string | null>(null);
 
   const sosHoldTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const sosHoldStart = useRef(0);
@@ -150,27 +185,28 @@ export const SafetyBandTab: React.FC<SafetyBandTabProps> = ({
     };
   }, [loadIoTData]);
 
-  // Poll remote commands from Web 3D Safety Band (Real Device Mode)
+  // Handle non-recording remote events forwarded from Website 3D Band via ProtectedTabs
   useEffect(() => {
-    if (!device?.device_id) return;
-    const poller = setInterval(async () => {
-      try {
-        const res = await apiFetch<{ commands: Array<{ command: string }> }>(
-          `/api/iot/devices/${device.device_id}/commands`
-        );
-        for (const cmd of res.commands || []) {
-          if (cmd.command === 'RECORD_TOGGLE') {
-            await handleRecordToggleRef.current();
-          } else if (cmd.command === 'SOS_HOLD_3S') {
-            await triggerSosCountdown();
-          }
-        }
-      } catch {
-        // ignore transient offline
-      }
-    }, 1500);
-    return () => clearInterval(poller);
-  }, [device?.device_id]);
+    if (!remoteBandSignal || remoteBandSignal.id === lastRemoteSignalIdRef.current) return;
+    lastRemoteSignalIdRef.current = remoteBandSignal.id;
+    const cmd = remoteBandSignal.command;
+    if (cmd === 'RECORD_TOGGLE') {
+      handleRecordToggleRef.current();
+    } else if (cmd === 'SOS_HOLD_3S') {
+      triggerSosCountdown();
+      onBanner('Remote SOS event received from Website 3D Band (confirmation countdown active).');
+    } else if (cmd === 'FALL_SIMULATE') {
+      simulateFall(20);
+      onBanner('Remote fall detection event received from Website 3D Band.');
+    } else if (cmd === 'BLE_DISCONNECT_SIM') {
+      setConnectionStatus('disconnected');
+      onBanner('Remote BLE disconnect simulation received from Website.');
+    } else if (cmd === 'LOW_BATTERY_SIM') {
+      setBatteryPercent(12);
+      setIsCharging(false);
+      onBanner('Remote low battery (12%) simulation received from Website.');
+    }
+  }, [remoteBandSignal]);
 
   const postIoTEvent = useCallback(
     async (event_type: string, summary: string, payload: Record<string, any> = {}) => {
@@ -605,6 +641,122 @@ export const SafetyBandTab: React.FC<SafetyBandTabProps> = ({
         </View>
       ) : null}
 
+      {/* Website 3D Smart Band Remote Control & Pairing */}
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.secTitle}>Website 3D Band Remote Control</Text>
+          <View style={[styles.pill, wsConnected ? styles.pillTeal : styles.pillRose]}>
+            <Text style={[styles.pillTxt, { color: wsConnected ? '#0f766e' : '#be123c' }]}>
+              {wsConnected ? 'WS Connected' : 'WS Offline'}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.sub}>
+          {pairingInfo?.paired
+            ? `Paired as "${pairingInfo.phone_name || 'Novelist Mobile'}". Mic permission: ${pairingInfo.mic_permission_status || 'unknown'}.`
+            : 'Pair with the Novelist website to let the 3D Safety Band trigger real phone microphone recording.'}
+        </Text>
+        <View style={styles.rowBetween}>
+          <Text style={[styles.sub, { flex: 1, fontWeight: '600', color: '#0f172a' }]}>
+            Allow Website 3D Band to Record via Phone Mic
+          </Text>
+          <Switch
+            value={remoteRecordingEnabled}
+            onValueChange={(v) => { onToggleRemoteRecording?.(v); }}
+          />
+        </View>
+        {isRecording && (
+          <Text style={{ fontSize: 12, fontWeight: '700', color: '#be123c' }}>
+            Phone microphone is actively recording ({String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:
+            {String(recordSeconds % 60).padStart(2, '0')}).
+          </Text>
+        )}
+        <View style={styles.rowGap}>
+          <TextInput
+            style={styles.codeInput}
+            placeholder="Enter 6-char code or paste QR link..."
+            autoCapitalize="characters"
+            value={pairCodeInput}
+            onChangeText={setPairCodeInput}
+          />
+          <TouchableOpacity
+            style={[styles.darkBtn, pairingBusy && { opacity: 0.6 }]}
+            disabled={pairingBusy || !pairCodeInput.trim()}
+            onPress={() => {
+              const code = pairCodeInput.trim();
+              Alert.alert(
+                'Approve Website Pairing?',
+                `Allow your authenticated Novelist website session to link with this phone (Code: ${code})?`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Approve',
+                    onPress: async () => {
+                      if (!onApprovePairingCode) return;
+                      setPairingBusy(true);
+                      const ok = await onApprovePairingCode(code);
+                      setPairingBusy(false);
+                      if (ok) setPairCodeInput('');
+                    },
+                  },
+                ]
+              );
+            }}
+          >
+            <Text style={styles.darkBtnTxt}>{pairingBusy ? 'Pairing…' : 'Pair Phone'}</Text>
+          </TouchableOpacity>
+          {pairingInfo?.paired && onRevokePairing && (
+            <TouchableOpacity
+              style={styles.outlineBtn}
+              onPress={() =>
+                Alert.alert('Unpair Phone?', 'Disconnect this phone from the website 3D Band controller?', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Unpair', style: 'destructive', onPress: () => { onRevokePairing(); } },
+                ])
+              }
+            >
+              <Text style={styles.outlineBtnTxt}>Unpair</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+        {diagnostics && (
+          <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, gap: 6 }}>
+            <View style={styles.rowBetween}>
+              <TouchableOpacity onPress={() => setShowDiagnostics((v) => !v)}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1d4ed8' }}>
+                  {showDiagnostics ? 'Hide Connection Diagnostics (Dev)' : 'Show Connection Diagnostics (Dev)'}
+                </Text>
+              </TouchableOpacity>
+              {onRunDiagnostics && (
+                <TouchableOpacity style={styles.chipBtn} onPress={() => { onRunDiagnostics(); }}>
+                  <RefreshCw size={12} color="#334155" />
+                  <Text style={styles.chipTxt}>Run Check</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            {showDiagnostics && (
+              <View style={styles.specCard}>
+                <Text style={styles.sub}>Server: {apiBase || 'default'} • User: @{username || '-'}</Text>
+                <Text style={styles.sub}>Backend reachable: {diagnostics.backendReachable}</Text>
+                <Text style={styles.sub}>Protected auth: {diagnostics.protectedAuth}</Text>
+                <Text style={styles.sub}>WebSocket connection: {wsConnected ? 'Connected' : 'Disconnected'}</Text>
+                <Text style={styles.sub}>WebSocket auth: {diagnostics.wsAuth}</Text>
+                <Text style={styles.sub}>Pairing session: {pairingInfo?.pairing_status || (pairingInfo?.paired ? 'paired' : 'missing')}</Text>
+                <Text style={styles.sub}>QR pairing: {diagnostics.qrPairing} • Manual pairing: {diagnostics.manualPairing}</Text>
+                <Text style={styles.sub}>Phone connected: {pairingInfo?.phone_connected ? 'Yes' : 'No'}</Text>
+                <Text style={styles.sub}>Remote recording permission: {remoteRecordingEnabled ? 'Enabled' : 'Disabled'}</Text>
+                <Text style={styles.sub}>Microphone permission: {diagnostics.micPermission}</Text>
+                {diagnostics.lastError ? (
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: '#be123c' }}>
+                    Last Error: {diagnostics.lastError}
+                  </Text>
+                ) : null}
+              </View>
+            )}
+          </View>
+        )}
+      </View>
+
       {/* Interactive Wearable Visual + Exploded Hardware Inspector */}
       <View style={styles.card}>
         <View style={styles.rowBetween}>
@@ -996,5 +1148,6 @@ const styles = StyleSheet.create({
   alertCard: { backgroundColor: '#fff1f2', borderWidth: 1, borderColor: '#fecdd3', borderRadius: 12, padding: 10, gap: 6 },
   waBtn: { backgroundColor: '#0f766e', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, alignSelf: 'flex-start' },
   scenBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 10, borderRadius: 12, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0' },
+  codeInput: { flex: 1, minWidth: 150, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 12, backgroundColor: '#f8fafc', color: '#0f172a' },
   logRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, gap: 8 },
 });

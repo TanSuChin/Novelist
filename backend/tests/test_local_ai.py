@@ -106,6 +106,89 @@ class TestLocalQwenAnalyzer(unittest.TestCase):
         self.assertIn("Latest stress: 64%", user_msg)
         self.assertIn("anxious, overwhelmed", user_msg)
 
+    @patch("app.local_ai.urllib.request.urlopen")
+    def test_ilmu_api_chat_completions_mode(self, mock_urlopen):
+        mock_payload = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "overall_summary": "Potential threats detected by ILMU.",
+                                "findings": [
+                                    {
+                                        "detection_category": "threats_and_intimidation",
+                                        "flagged_statement": "Jangan cabar aku, nanti aku pukul kau.",
+                                        "timestamp": None,
+                                        "explanation": "Direct physical threat.",
+                                        "confidence_level": 0.91,
+                                        "recommended_review_status": "requires_human_review",
+                                    }
+                                ],
+                            }
+                        ),
+                    }
+                }
+            ]
+        }
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps(mock_payload).encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        analyzer = LocalQwenAnalyzer(ilmu_api_key="ilmu_test_key")
+        self.assertEqual(analyzer.provider, "ilmu")
+        self.assertEqual(analyzer.model, "ilmu-mini-v3.3")
+
+        report = analyzer.analyze_transcript("Jangan cabar aku, nanti aku pukul kau.")
+        self.assertTrue(report["ai_available"])
+        self.assertEqual(report["model_used"], "ilmu-mini-v3.3")
+        self.assertEqual(len(report["potential_threats_and_intimidation"]), 1)
+
+        sent_req = mock_urlopen.call_args[0][0]
+        self.assertEqual(sent_req.full_url, "https://api.ilmu.ai/v1/chat/completions")
+        self.assertEqual(sent_req.get_header("Authorization"), "Bearer ilmu_test_key")
+        sent_body = json.loads(sent_req.data.decode("utf-8"))
+        self.assertEqual(sent_body["model"], "ilmu-mini-v3.3")
+
+    @patch("app.detection.urllib.request.urlopen")
+    def test_ilmu_asr_transcription_mode(self, mock_urlopen):
+        import os
+        import tempfile
+        from app.detection import TranscriptionService
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps(
+            {"text": "Tolong jangan pukul saya", "language": "ms"}
+        ).encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as tf:
+            tf.write(b"fake-m4a-audio-bytes")
+            tmp_path = tf.name
+
+        try:
+            with patch.dict(os.environ, {"ILMU_API_KEY": "ilmu_asr_test_key"}):
+                svc = TranscriptionService()
+                self.assertEqual(svc.mode, "ilmu-asr-v4.2")
+                result = svc.transcribe("clip.m4a", file_path=tmp_path, language="ms")
+
+            self.assertTrue(result["speech_detected"])
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["model"], "ilmu-asr-v4.2")
+            self.assertEqual(result["text"], "Tolong jangan pukul saya")
+
+            sent_req = mock_urlopen.call_args[0][0]
+            self.assertEqual(sent_req.full_url, "https://api.ilmu.ai/v1/audio/transcriptions")
+            self.assertEqual(sent_req.get_header("Authorization"), "Bearer ilmu_asr_test_key")
+            self.assertIn(b'name="model"\r\n\r\nilmu-asr-v4.2', sent_req.data)
+            self.assertIn(b'name="language"\r\n\r\nms', sent_req.data)
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
 
 if __name__ == "__main__":
     unittest.main()

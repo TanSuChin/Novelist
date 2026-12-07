@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
-import { clearSession, getSavedUser, getToken, type UserSession } from './src/api';
+import { clearSession, getSavedUser, getToken, installRemoteErrorLogger, type UserSession } from './src/api';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { DecoyScreen } from './src/screens/DecoyScreen';
 import { ProtectedTabs } from './src/screens/ProtectedTabs';
@@ -14,6 +14,7 @@ export default function App() {
   const [view, setView] = useState<AppView>('auth');
 
   useEffect(() => {
+    installRemoteErrorLogger();
     (async () => {
       const [token, saved] = await Promise.all([getToken(), getSavedUser()]);
       if (token && saved) {

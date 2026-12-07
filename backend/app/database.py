@@ -211,6 +211,43 @@ def init_db() -> None:
             FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE SET NULL,
             FOREIGN KEY (recording_id) REFERENCES audio_recordings(recording_id) ON DELETE SET NULL
         );
+
+        CREATE TABLE IF NOT EXISTS phone_pairings (
+            pairing_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            device_id INTEGER NOT NULL,
+            pairing_code TEXT UNIQUE NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paired', 'revoked', 'expired')),
+            phone_name TEXT DEFAULT '',
+            phone_platform TEXT DEFAULT 'mobile',
+            remote_recording_enabled INTEGER NOT NULL DEFAULT 0,
+            mic_permission_status TEXT NOT NULL DEFAULT 'unknown',
+            last_connected_at TEXT,
+            expires_at TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+            FOREIGN KEY (device_id) REFERENCES iot_devices(device_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS remote_recording_sessions (
+            session_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            device_id INTEGER NOT NULL,
+            command_id TEXT UNIQUE NOT NULL,
+            source TEXT NOT NULL DEFAULT 'website_3d_band',
+            status TEXT NOT NULL DEFAULT 'requested' CHECK(status IN ('requested', 'recording', 'stopping', 'uploading', 'transcribing', 'completed', 'failed', 'rejected')),
+            error_message TEXT DEFAULT '',
+            recording_id INTEGER,
+            transcript TEXT DEFAULT '',
+            ai_analysis_json TEXT DEFAULT '',
+            duration_seconds INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            stopped_at TEXT,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+            FOREIGN KEY (device_id) REFERENCES iot_devices(device_id) ON DELETE CASCADE,
+            FOREIGN KEY (recording_id) REFERENCES audio_recordings(recording_id) ON DELETE SET NULL
+        );
         """
     )
 

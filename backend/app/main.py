@@ -87,6 +87,7 @@ class AnalyzeRequest(BaseModel):
     transcript: str
     context: Optional[str] = None
     use_local_ai: bool = True
+    recording_id: Optional[int] = None
     has_impact_sound: bool = False
     has_vocal_intensity_spike: bool = False
     threshold: int = Field(default=3, ge=1, le=5)
@@ -141,11 +142,29 @@ class AICoachRequest(BaseModel):
 # --- Health ---
 
 
+class ClientLogRequest(BaseModel):
+    level: str = Field(default="error", max_length=16)
+    message: str = Field(..., max_length=2000)
+    stack: Optional[str] = Field(default=None, max_length=4000)
+    platform: Optional[str] = Field(default="mobile", max_length=32)
+
+
+@app.post("/api/debug/client-log")
+def receive_client_log(req: ClientLogRequest):
+    """Print mobile client errors directly to the backend PC terminal."""
+    print(f"[MOBILE {req.level.upper()} | {req.platform}] {req.message}", flush=True)
+    if req.stack:
+        print(f"  stack: {req.stack[:800]}", flush=True)
+    return {"logged": True}
+
+
 @app.get("/api/health")
 def health():
     return {
         "status": "ok",
         "asr_mode": transcription_service.mode,
+        "ai_provider": local_ai_analyzer.provider,
+        "ai_model": local_ai_analyzer.model,
     }
 
 
@@ -406,11 +425,58 @@ def list_recordings(current_user: dict = Depends(require_protected_user)):
             FROM audio_recordings r
             LEFT JOIN incidents i ON r.incident_id = i.incident_id
             WHERE r.user_id = ?
-            ORDER BY r.recording_date DESC, r.recording_time DESC
+            ORDER BY r.recording_date DESC, r.recording_time DESC, r.recording_id DESC
             """,
             (uid,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        ai_rows = conn.execute(
+            """
+            SELECT analysis_id, recording_id, incident_id, model_used, ai_available,
+                   overall_summary, findings_json, transcript, created_at
+            FROM ai_analyses
+            WHERE user_id = ?
+            ORDER BY analysis_id DESC
+            """,
+            (uid,),
+        ).fetchall()
+
+        ai_by_recording: dict[int, dict] = {}
+        ai_by_incident: dict[int, dict] = {}
+        for a in ai_rows:
+            try:
+                findings = json.loads(a["findings_json"] or "[]")
+            except Exception:
+                findings = []
+            potential_verbal = [
+                f for f in findings if f.get("detection_category") in ("verbal_abuse", "controlling_language")
+            ]
+            potential_threats = [
+                f for f in findings if f.get("detection_category") == "threats_and_intimidation"
+            ]
+            report = {
+                "analysis_id": a["analysis_id"],
+                "model_used": a["model_used"],
+                "ai_available": bool(a["ai_available"]),
+                "overall_summary": a["overall_summary"],
+                "findings": findings,
+                "potential_verbal_abuse": potential_verbal,
+                "potential_threats_and_intimidation": potential_threats,
+                "created_at": a["created_at"],
+            }
+            if a["recording_id"] and a["recording_id"] not in ai_by_recording:
+                ai_by_recording[a["recording_id"]] = report
+            if a["incident_id"] and a["incident_id"] not in ai_by_incident:
+                ai_by_incident[a["incident_id"]] = report
+
+        results = []
+        for r in rows:
+            item = dict(r)
+            item["local_ai_report"] = (
+                ai_by_recording.get(item["recording_id"])
+                or (ai_by_incident.get(item["incident_id"]) if item.get("incident_id") else None)
+            )
+            results.append(item)
+        return results
     finally:
         conn.close()
 
@@ -532,6 +598,38 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(require_pr
         threshold=req.threshold,
     )
 
+    local_ai_report = (
+        local_ai_analyzer.analyze_transcript(stt["text"], context=req.context)
+        if req.use_local_ai
+        else None
+    )
+
+    # If the prototype regex heuristic was below threshold, promote high-confidence
+    # Local AI findings (requires_human_review) into a private documented incident.
+    if analysis.incident_type is None and local_ai_report:
+        actionable = [
+            f
+            for f in (local_ai_report.get("findings") or [])
+            if f.get("detection_category") in ("verbal_abuse", "threats_and_intimidation", "controlling_language")
+            and f.get("recommended_review_status") == "requires_human_review"
+            and float(f.get("confidence_level") or 0) >= 0.65
+        ]
+        if actionable:
+            lower_text = stt["text"].lower()
+            physical_cues = ("hurt", "punch", "hit", "slap", "beat", "kick", "choke", "kill", "pain", "pukul", "tampar", "bunuh", "cedera")
+            has_threat = any(f.get("detection_category") == "threats_and_intimidation" for f in actionable)
+            is_physical = bool(req.has_impact_sound or (has_threat and any(cue in lower_text for cue in physical_cues)))
+            analysis.incident_type = "physical" if is_physical else "psychological"
+            analysis.classification = "suspected_physical" if is_physical else "suspected_psychological"
+            analysis.confidence_score = round(
+                max(float(f.get("confidence_level") or 0.75) for f in actionable), 2
+            )
+            analysis.note = local_ai_report.get("overall_summary") or analysis.note
+            for f in actionable:
+                quote = str(f.get("flagged_statement") or "").strip()
+                if quote and quote not in analysis.detected_phrases:
+                    analysis.detected_phrases.append(quote[:120])
+
     created_incident_id = None
     if analysis.incident_type in ("psychological", "physical"):
         now = datetime.now()
@@ -570,23 +668,29 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(require_pr
                     """,
                     (created_incident_id, ind.indicator_type, ind.indicator_description, ind.confidence_score),
                 )
-            cur.execute(
-                """
-                INSERT INTO audio_recordings (user_id, incident_id, title, file_reference, duration,
-                                              recording_date, recording_time, recording_status, transcription, notes)
-                VALUES (?, ?, ?, ?, '00:45', ?, ?, 'saved', ?, ?)
-                """,
-                (
-                    uid,
-                    created_incident_id,
-                    req.title,
-                    f"session_{secrets.token_hex(4)}.wav",
-                    now.strftime("%Y-%m-%d"),
-                    now.strftime("%H:%M"),
-                    stt["text"],
-                    f"Mode: {req.mode}",
-                ),
-            )
+            if req.recording_id:
+                cur.execute(
+                    "UPDATE audio_recordings SET incident_id = ? WHERE recording_id = ? AND user_id = ?",
+                    (created_incident_id, req.recording_id, uid),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO audio_recordings (user_id, incident_id, title, file_reference, duration,
+                                                  recording_date, recording_time, recording_status, transcription, notes)
+                    VALUES (?, ?, ?, ?, '00:45', ?, ?, 'saved', ?, ?)
+                    """,
+                    (
+                        uid,
+                        created_incident_id,
+                        req.title,
+                        f"session_{secrets.token_hex(4)}.wav",
+                        now.strftime("%Y-%m-%d"),
+                        now.strftime("%H:%M"),
+                        stt["text"],
+                        f"Mode: {req.mode}",
+                    ),
+                )
             if analysis.incident_type == "physical":
                 cur.execute(
                     """
@@ -595,6 +699,41 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(require_pr
                     """,
                     (created_incident_id, uid, f"NOV-{now.strftime('%Y%m%d')}-{created_incident_id:03d}"),
                 )
+                # If Local AI also detected verbal/controlling abuse alongside physical threats,
+                # record a paired psychological incident so History (Emotional + Physical) stays synchronized.
+                if local_ai_report:
+                    verbal_findings = [
+                        f
+                        for f in (local_ai_report.get("findings") or [])
+                        if f.get("detection_category") in ("verbal_abuse", "controlling_language")
+                        and f.get("recommended_review_status") == "requires_human_review"
+                        and float(f.get("confidence_level") or 0) >= 0.65
+                    ]
+                    if verbal_findings:
+                        verbal_phrases = ", ".join(
+                            str(f.get("flagged_statement") or "").strip()[:120]
+                            for f in verbal_findings
+                            if str(f.get("flagged_statement") or "").strip()
+                        )
+                        verbal_conf = round(
+                            max(float(f.get("confidence_level") or 0.75) for f in verbal_findings), 2
+                        )
+                        cur.execute(
+                            """
+                            INSERT INTO incidents (user_id, incident_type, description, notes, detected_phrases,
+                                                   incident_date, incident_time, severity, detection_confidence, reporting_status)
+                            VALUES (?, 'psychological', ?, ?, ?, ?, ?, 'high', ?, 'private')
+                            """,
+                            (
+                                uid,
+                                f"Auto-documented verbal abuse ({req.mode} mode): {req.title}",
+                                verbal_findings[0].get("explanation") or analysis.note,
+                                verbal_phrases,
+                                inc_date,
+                                inc_time,
+                                verbal_conf,
+                            ),
+                        )
             transition = _evaluate_heart_transition(conn, uid, latest_incident_id=created_incident_id)
             conn.commit()
         finally:
@@ -607,11 +746,34 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(require_pr
             "hearts_remaining": None,
         }
 
-    local_ai_report = (
-        local_ai_analyzer.analyze_transcript(stt["text"], context=req.context)
-        if req.use_local_ai
-        else None
-    )
+    if local_ai_report is not None:
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO ai_analyses (
+                    user_id, incident_id, recording_id, model_used, ai_available,
+                    overall_summary, findings_json, transcript, context
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    created_incident_id,
+                    req.recording_id,
+                    local_ai_report.get("model_used", local_ai_analyzer.model),
+                    1 if local_ai_report.get("ai_available") else 0,
+                    local_ai_report.get("overall_summary", ""),
+                    json.dumps(local_ai_report.get("findings", [])),
+                    stt["text"],
+                    req.context or "",
+                ),
+            )
+            local_ai_report["analysis_id"] = cur.lastrowid
+            conn.commit()
+        finally:
+            conn.close()
 
     return {
         "classification": analysis.classification,

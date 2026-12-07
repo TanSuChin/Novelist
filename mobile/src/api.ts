@@ -2,12 +2,73 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 // Default Android emulator localhost is 10.0.2.2; override via EXPO_PUBLIC_API_URL for physical devices.
-export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:8000';
+export const API_BASE = (process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:8000').trim().replace(/\/+$/, '');
 
 const TOKEN_KEY = 'novelist_session_token';
 const USER_KEY = 'novelist_session_user';
 const OFFLINE_QUEUE_KEY = 'novelist_offline_incidents';
 const LAST_MSG_KEY = 'novelist_last_daily_msg_idx';
+const REMOTE_REC_ENABLED_KEY = 'novelist_remote_recording_enabled';
+
+export function getIoTWebSocketUrl(clientType: 'web' | 'mobile' = 'mobile'): string {
+  const wsBase = API_BASE.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:').replace(/\/+$/, '');
+  return `${wsBase}/api/iot/ws?client_type=${clientType}`;
+}
+
+export async function getRemoteRecordingEnabled(): Promise<boolean> {
+  const raw = await SecureStore.getItemAsync(REMOTE_REC_ENABLED_KEY);
+  return raw === 'true';
+}
+
+export async function setRemoteRecordingEnabledPref(enabled: boolean): Promise<void> {
+  await SecureStore.setItemAsync(REMOTE_REC_ENABLED_KEY, enabled ? 'true' : 'false');
+}
+
+let _remoteLoggerInstalled = false;
+
+/**
+ * Forward unhandled JS errors and console.error calls from the phone
+ * straight to the FastAPI PC terminal (/api/debug/client-log).
+ */
+export function installRemoteErrorLogger(): void {
+  if (_remoteLoggerInstalled) return;
+  _remoteLoggerInstalled = true;
+
+  const sendLog = (level: string, message: string, stack?: string) => {
+    fetch(`${API_BASE}/api/debug/client-log`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        level,
+        message: message.slice(0, 1800),
+        stack: stack ? stack.slice(0, 3500) : undefined,
+        platform: Platform.OS,
+      }),
+    }).catch(() => {});
+  };
+
+  const origError = console.error;
+  console.error = (...args: any[]) => {
+    origError(...args);
+    try {
+      const msg = args
+        .map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a)))
+        .join(' ');
+      if (!msg.includes('/api/debug/client-log')) {
+        sendLog('error', msg);
+      }
+    } catch {}
+  };
+
+  const errorUtils = (globalThis as any).ErrorUtils;
+  if (errorUtils?.getGlobalHandler && errorUtils?.setGlobalHandler) {
+    const prevHandler = errorUtils.getGlobalHandler();
+    errorUtils.setGlobalHandler((err: any, isFatal?: boolean) => {
+      sendLog(isFatal ? 'fatal' : 'error', err?.message || String(err), err?.stack);
+      if (prevHandler) prevHandler(err, isFatal);
+    });
+  }
+}
 
 export async function getLastDailyMessageIndex(): Promise<number | null> {
   const raw = await SecureStore.getItemAsync(LAST_MSG_KEY);
@@ -112,8 +173,24 @@ export async function apiFetch<T>(
   }
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Request failed' }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
+    const rawText = await res.text().catch(() => '');
+    let message = `HTTP ${res.status}`;
+    if (rawText) {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (typeof parsed?.detail === 'string') {
+          message = parsed.detail;
+        } else if (Array.isArray(parsed?.detail) && parsed.detail.length > 0) {
+          message = parsed.detail.map((d: any) => d?.msg || JSON.stringify(d)).join('; ');
+        } else if (parsed?.message) {
+          message = String(parsed.message);
+        }
+      } catch {
+        const snippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+        message = snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status} (${API_BASE})`;
+      }
+    }
+    throw new Error(message);
   }
   return res.json();
 }

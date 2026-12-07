@@ -530,6 +530,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
       `Voice note captured in ${safetyMode === 'silent' ? 'Silent' : 'Siren'} Mode (${durationLabel}).`;
     try {
       // 1. Upload raw .webm audio file to /api/recordings if captured
+      let uploadedRecordingId: number | null = null;
       if (audioChunksRef.current.length > 0) {
         const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
         audioChunksRef.current = [];
@@ -540,7 +541,8 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
           formData.append('notes', `Captured via Web (${safetyMode} mode)`);
           formData.append('manual_transcript', noteText);
           formData.append('file', audioBlob, `voice_${Date.now()}.webm`);
-          await apiFetch('/api/recordings', { method: 'POST', body: formData });
+          const recUpload = await apiFetch<{ recording_id: number }>('/api/recordings', { method: 'POST', body: formData });
+          uploadedRecordingId = recUpload?.recording_id ?? null;
         }
       }
 
@@ -550,6 +552,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
         body: JSON.stringify({
           title: `${safetyMode === 'silent' ? 'Silent' : 'Siren'} Voice Note (${durationLabel})`,
           transcript: noteText,
+          recording_id: uploadedRecordingId,
           has_impact_sound: simImpact,
           has_vocal_intensity_spike: simIntensity,
           threshold: simThreshold,
@@ -1357,6 +1360,11 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
                             {playingRecordingId === rec.recording_id ? 'Playing preview…' : `Status: ${rec.recording_status}`}
                           </span>
                         </div>
+                        {rec.local_ai_report && (
+                          <div className="pt-2">
+                            <LocalAiReportCard report={rec.local_ai_report} />
+                          </div>
+                        )}
                       </article>
                     ))}
                   </div>
