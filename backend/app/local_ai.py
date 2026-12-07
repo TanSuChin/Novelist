@@ -56,19 +56,71 @@ class LocalQwenAnalyzer:
         timeout_seconds: Optional[int] = None,
         ilmu_api_key: Optional[str] = None,
     ) -> None:
+        self._explicit_base_url = base_url is not None
+        self._explicit_ilmu_key = ilmu_api_key is not None
         self.ilmu_api_key = (
             ilmu_api_key if ilmu_api_key is not None else os.getenv("ILMU_API_KEY", "")
         ).strip()
-        # Explicit base_url preserves Ollama behavior in tests / custom local setups
-        if self.ilmu_api_key and base_url is None:
-            self.provider = "ilmu"
-            self.base_url = os.getenv("ILMU_BASE_URL", DEFAULT_ILMU_BASE_URL).strip().rstrip("/")
-            self.model = (model or os.getenv("ILMU_CHAT_MODEL", DEFAULT_ILMU_CHAT_MODEL)).strip()
-        else:
-            self.provider = "ollama"
-            self.base_url = (base_url or os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_URL)).strip().rstrip("/")
-            self.model = (model or os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)).strip()
+        self.ilmu_base_url = os.getenv("ILMU_BASE_URL", DEFAULT_ILMU_BASE_URL).strip().rstrip("/")
+        self.ilmu_model = (model if self._explicit_ilmu_key and model else os.getenv("ILMU_CHAT_MODEL", DEFAULT_ILMU_CHAT_MODEL)).strip()
+        self.ollama_base_url = (base_url or os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_URL)).strip().rstrip("/")
+        self.ollama_model = (model if not self._explicit_ilmu_key and model else os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)).strip()
+        self._preferred_mode = (
+            "ilmu"
+            if (self._explicit_ilmu_key and self.ilmu_api_key and not self._explicit_base_url)
+            else (
+                "local"
+                if self._explicit_base_url
+                else (os.getenv("AI_DEFAULT_PROVIDER", "auto").strip().lower() or "auto")
+            )
+        )
         self.timeout_seconds = timeout_seconds or int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "45"))
+
+    @staticmethod
+    def _is_cloud_env() -> bool:
+        return bool(
+            os.getenv("RENDER")
+            or os.getenv("RAILWAY_ENVIRONMENT")
+            or os.getenv("FLY_APP_NAME")
+        )
+
+    def set_preferred_mode(self, mode: str) -> str:
+        clean = (mode or "auto").strip().lower()
+        if clean not in ("auto", "local", "ilmu", "heuristic"):
+            clean = "auto"
+        self._preferred_mode = clean
+        return clean
+
+    @property
+    def preferred_mode(self) -> str:
+        return self._preferred_mode
+
+    @property
+    def provider(self) -> str:
+        mode = self._preferred_mode
+        if mode == "heuristic":
+            return "heuristic"
+        if mode == "ilmu" and self.ilmu_api_key:
+            return "ilmu"
+        if mode == "local":
+            return "ollama"
+        # auto mode: use ILMU in cloud deployment (e.g. Render), local Ollama in local testing
+        default_env = os.getenv("AI_DEFAULT_PROVIDER", "").strip().lower()
+        if self.ilmu_api_key and not self._explicit_base_url and (self._is_cloud_env() or default_env == "ilmu"):
+            return "ilmu"
+        return "ollama"
+
+    @property
+    def base_url(self) -> str:
+        return self.ilmu_base_url if self.provider == "ilmu" else self.ollama_base_url
+
+    @property
+    def model(self) -> str:
+        if self.provider == "ilmu":
+            return self.ilmu_model
+        if self.provider == "heuristic":
+            return "rule-based"
+        return self.ollama_model
 
     def _chat_request(
         self,
@@ -142,6 +194,14 @@ class LocalQwenAnalyzer:
 
     def check_status(self) -> Dict[str, Any]:
         """Check whether the configured AI backend (ILMU API or local Ollama) is reachable."""
+        if self.provider == "heuristic":
+            return {
+                "ollama_online": False,
+                "provider": "heuristic",
+                "model_configured": "rule-based",
+                "model_available": True,
+                "available_models": [],
+            }
         if self.provider == "ilmu":
             url = f"{self.base_url}/models"
             req = urllib.request.Request(
@@ -208,6 +268,10 @@ class LocalQwenAnalyzer:
         Send transcript and surrounding context to local Qwen3-4B via Ollama.
         Returns structured JSON with potential abuse findings and graceful offline fallback.
         """
+        if self.provider == "heuristic":
+            return self._offline_fallback(
+                "Rule-based only mode is active (AI API paused to save credits)."
+            )
         if not transcript or not transcript.strip():
             return {
                 "ai_available": True,
@@ -259,7 +323,7 @@ class LocalQwenAnalyzer:
         (wellbeing summary, recent incidents, trusted contacts, Malaysia helplines)
         before composing a grounded, supportive reply.
         """
-        if not question or not question.strip():
+        if self.provider == "heuristic" or not question or not question.strip():
             return None
 
         tools_schema = [
@@ -403,7 +467,7 @@ class LocalQwenAnalyzer:
         Generate calm, supportive, non-judgmental guidance using local Qwen3-4B.
         Returns None if Ollama is offline so callers can fall back to rule-based guidance.
         """
-        if not question or not question.strip():
+        if self.provider == "heuristic" or not question or not question.strip():
             return None
 
         messages = [

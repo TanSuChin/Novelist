@@ -101,6 +101,15 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
     lastAsked: string;
     reply: WellbeingStatus['ai_guidance'] | null;
   }>({ lastAsked: '', reply: null });
+  const [aiProviderState, setAiProviderState] = useState<{
+    mode: 'auto' | 'local' | 'ilmu' | 'heuristic';
+    effective_ai_provider: string;
+    effective_ai_model: string;
+    effective_asr_mode: string;
+    ilmu_configured: boolean;
+    is_cloud_deployment: boolean;
+  } | null>(null);
+  const [aiProviderBusy, setAiProviderBusy] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
   const isDemoMode =
     typeof window !== 'undefined' &&
@@ -149,7 +158,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
   const loadAll = async () => {
     setLoadFailed(false);
     try {
-      const [sum, inc, rec, rep, con, msg, wb] = await Promise.all([
+      const [sum, inc, rec, rep, con, msg, wb, aiProv] = await Promise.all([
         apiFetch('/api/dashboard/summary'),
         apiFetch<any[]>('/api/incidents'),
         apiFetch<any[]>('/api/recordings'),
@@ -157,6 +166,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
         apiFetch<any[]>('/api/contacts'),
         apiFetch<any[]>('/api/supportive-messages'),
         apiFetch<WellbeingStatus>('/api/wellbeing/status'),
+        apiFetch<any>('/api/ai/provider').catch(() => null),
       ]);
       setSummary(sum);
       setIncidents(inc);
@@ -165,6 +175,7 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
       setContacts(con);
       setMessages(msg);
       setWellbeing(wb);
+      if (aiProv) setAiProviderState(aiProv);
       setAiReplyState({ lastAsked: '', reply: null });
     } catch {
       setLoadFailed(true);
@@ -1705,6 +1716,57 @@ export const ProtectedApp: React.FC<ProtectedAppProps> = ({ user, onQuickExit })
             <div id="safety-panel" role="tabpanel" aria-labelledby={`safety-tab-${safetyTab}`} className="space-y-5">
             {safetyTab === 'monitor' && (
               <div className="space-y-5">
+                <div className="bg-white rounded-2xl p-4 border border-[#dbe4f0] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#0f172a]">AI Analysis &amp; Speech Engine</p>
+                    <p className="text-[11px] text-[#64748b]">
+                      Active:{' '}
+                      <span className="font-semibold text-[#1d4ed8]">
+                        {aiProviderState
+                          ? aiProviderState.effective_ai_provider === 'ilmu'
+                            ? `ILMU API (${aiProviderState.effective_ai_model} + ${aiProviderState.effective_asr_mode})`
+                            : aiProviderState.effective_ai_provider === 'heuristic'
+                            ? 'Rule-Based Only (0 API credits)'
+                            : `Local AI (${aiProviderState.effective_ai_model} + ${aiProviderState.effective_asr_mode})`
+                          : 'Auto (Local in Dev / ILMU in Cloud)'}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="ai-engine-select" className="text-xs font-semibold text-[#475569]">
+                      Engine:
+                    </label>
+                    <select
+                      id="ai-engine-select"
+                      disabled={aiProviderBusy}
+                      value={aiProviderState?.mode ?? 'auto'}
+                      onChange={async (e) => {
+                        const mode = e.target.value as 'auto' | 'local' | 'ilmu' | 'heuristic';
+                        setAiProviderBusy(true);
+                        try {
+                          const updated = await apiFetch<any>('/api/ai/provider', {
+                            method: 'POST',
+                            body: JSON.stringify({ mode }),
+                          });
+                          setAiProviderState(updated);
+                        } catch (err: any) {
+                          setStatusBanner({ text: err.message || 'Could not switch AI engine.', tone: 'error' });
+                        } finally {
+                          setAiProviderBusy(false);
+                        }
+                      }}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-xs font-semibold text-[#0f172a]"
+                    >
+                      <option value="auto">Auto (Local in Testing / ILMU in Cloud)</option>
+                      <option value="local">Local AI (Ollama + Whisper — Free)</option>
+                      <option value="ilmu" disabled={aiProviderState ? !aiProviderState.ilmu_configured : false}>
+                        ILMU AI (ilmu-mini-v3.3 + ilmu-asr-v4.2){aiProviderState && !aiProviderState.ilmu_configured ? ' — Key Not Set' : ''}
+                      </option>
+                      <option value="heuristic">Rule-Based Only (0 API Credits)</option>
+                    </select>
+                  </div>
+                </div>
+
                 {/* Mode Toggle: Private Incident Journal vs Voice Note Capture */}
                 <div className="grid grid-cols-2 rounded-xl bg-white border border-[#dbe4f0] p-1" role="tablist" aria-label="Logging mode">
                   <button

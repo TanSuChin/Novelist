@@ -800,6 +800,33 @@ def analyze_session(req: AnalyzeRequest, current_user: dict = Depends(require_pr
 # --- Local AI (Qwen3-4B via Ollama) ---
 
 
+class AIProviderUpdateRequest(BaseModel):
+    mode: str = Field(..., pattern="^(auto|local|ilmu|heuristic)$")
+
+
+def _ai_provider_payload() -> dict:
+    return {
+        "mode": local_ai_analyzer.preferred_mode,
+        "effective_ai_provider": local_ai_analyzer.provider,
+        "effective_ai_model": local_ai_analyzer.model,
+        "effective_asr_mode": transcription_service.mode,
+        "ilmu_configured": bool(local_ai_analyzer.ilmu_api_key),
+        "is_cloud_deployment": local_ai_analyzer._is_cloud_env(),
+    }
+
+
+@app.get("/api/ai/provider")
+def get_ai_provider(current_user: dict = Depends(require_protected_user)):
+    return _ai_provider_payload()
+
+
+@app.post("/api/ai/provider")
+def set_ai_provider(req: AIProviderUpdateRequest, current_user: dict = Depends(require_protected_user)):
+    local_ai_analyzer.set_preferred_mode(req.mode)
+    transcription_service.set_preferred_mode(req.mode)
+    return _ai_provider_payload()
+
+
 @app.get("/api/ai/status")
 def get_local_ai_status(current_user: dict = Depends(require_protected_user)):
     return local_ai_analyzer.check_status()

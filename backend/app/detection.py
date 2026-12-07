@@ -40,11 +40,40 @@ class TranscriptionService:
         self.api_key = os.getenv("ILMU_API_KEY", "").strip()
         self.endpoint = os.getenv("ILMU_ASR_ENDPOINT", "https://api.ilmu.ai/v1/audio/transcriptions")
         self.model = os.getenv("ILMU_ASR_MODEL", "ilmu-asr-v4.2")
+        self._preferred_mode = os.getenv("AI_DEFAULT_PROVIDER", "auto").strip().lower() or "auto"
         self._whisper_model = None
+
+    @staticmethod
+    def _is_cloud_env() -> bool:
+        return bool(
+            os.getenv("RENDER")
+            or os.getenv("RAILWAY_ENVIRONMENT")
+            or os.getenv("FLY_APP_NAME")
+        )
+
+    def set_preferred_mode(self, mode: str) -> str:
+        clean = (mode or "auto").strip().lower()
+        if clean not in ("auto", "local", "ilmu", "heuristic"):
+            clean = "auto"
+        self._preferred_mode = clean
+        return clean
+
+    def resolve_provider(self, override: Optional[str] = None) -> str:
+        mode = (override or self._preferred_mode or "auto").strip().lower()
+        key = self.api_key or os.getenv("ILMU_API_KEY", "").strip()
+        if mode == "ilmu":
+            return "ilmu" if key else "local"
+        if mode in ("local", "heuristic"):
+            return mode
+        # auto: use ILMU in cloud deployment (e.g. Render), local faster-whisper in local testing
+        default_env = os.getenv("AI_DEFAULT_PROVIDER", "").strip().lower()
+        if key and (self._is_cloud_env() or default_env == "ilmu"):
+            return "ilmu"
+        return "local"
 
     @property
     def mode(self) -> str:
-        return "ilmu-asr-v4.2" if self.api_key else "faster-whisper/local"
+        return "ilmu-asr-v4.2" if self.resolve_provider() == "ilmu" else "faster-whisper/local"
 
     def _get_whisper_model(self):
         if self._whisper_model is None:
@@ -189,7 +218,7 @@ class TranscriptionService:
                     "error": "Recorded audio file is empty.",
                 }
 
-            if self.api_key:
+            if self.resolve_provider() == "ilmu":
                 return self._transcribe_with_ilmu(
                     file_path=file_path,
                     filename=filename,

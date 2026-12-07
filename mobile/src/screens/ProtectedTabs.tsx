@@ -115,6 +115,14 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
   const [contacts, setContacts] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
   const [wellbeing, setWellbeing] = useState<any>(null);
+  const [aiProviderState, setAiProviderState] = useState<{
+    mode: 'auto' | 'local' | 'ilmu' | 'heuristic';
+    effective_ai_provider: string;
+    effective_ai_model: string;
+    effective_asr_mode: string;
+    ilmu_configured: boolean;
+  } | null>(null);
+  const [aiProviderBusy, setAiProviderBusy] = useState(false);
   const [banner, setBanner] = useState('');
   const [dailyMessage, setDailyMessage] = useState<string>(DAILY_SUPPORTIVE_MESSAGES[0]);
 
@@ -245,7 +253,7 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
   const loadAll = async () => {
     try {
       await syncOfflineIncidents();
-      const [sum, inc, rec, rep, con, msg, wb] = await Promise.all([
+      const [sum, inc, rec, rep, con, msg, wb, aiProv] = await Promise.all([
         apiFetch('/api/dashboard/summary'),
         apiFetch<any[]>('/api/incidents'),
         apiFetch<any[]>('/api/recordings'),
@@ -253,6 +261,7 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
         apiFetch<any[]>('/api/contacts'),
         apiFetch<any[]>('/api/supportive-messages'),
         apiFetch<any>('/api/wellbeing/status').catch(() => null),
+        apiFetch<any>('/api/ai/provider').catch(() => null),
       ]);
       setSummary(sum);
       setIncidents(inc);
@@ -261,6 +270,7 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
       setContacts(con);
       setMessages(msg);
       if (wb) setWellbeing(wb);
+      if (aiProv) setAiProviderState(aiProv);
     } catch (e: any) {
       setBanner(e.message || 'Offline or server unreachable');
     }
@@ -1761,6 +1771,64 @@ export const ProtectedTabs: React.FC<ProtectedTabsProps> = ({ user, onQuickExit 
 
       {safetyTab === 'monitor' ? (
         <View style={{ gap: 12 }}>
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>AI Engine &amp; Speech</Text>
+            <Text style={styles.meta}>
+              Active:{' '}
+              {aiProviderState
+                ? aiProviderState.effective_ai_provider === 'ilmu'
+                  ? `ILMU API (${aiProviderState.effective_ai_model})`
+                  : aiProviderState.effective_ai_provider === 'heuristic'
+                  ? 'Rule-Based Only (0 API credits)'
+                  : `Local AI (${aiProviderState.effective_ai_model})`
+                : 'Auto (Local in Testing / ILMU in Cloud)'}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              {(
+                [
+                  { id: 'auto', label: 'Auto' },
+                  { id: 'local', label: 'Local AI (Free)' },
+                  { id: 'ilmu', label: 'ILMU API' },
+                  { id: 'heuristic', label: 'Rule-Based' },
+                ] as const
+              ).map((opt) => {
+                const disabled =
+                  aiProviderBusy ||
+                  (opt.id === 'ilmu' && aiProviderState ? !aiProviderState.ilmu_configured : false);
+                const active = (aiProviderState?.mode ?? 'auto') === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    disabled={disabled}
+                    onPress={async () => {
+                      setAiProviderBusy(true);
+                      try {
+                        const updated = await apiFetch<any>('/api/ai/provider', {
+                          method: 'POST',
+                          body: JSON.stringify({ mode: opt.id }),
+                        });
+                        setAiProviderState(updated);
+                      } catch (err: any) {
+                        setBanner(err?.message || 'Could not switch AI engine.');
+                      } finally {
+                        setAiProviderBusy(false);
+                      }
+                    }}
+                    style={[
+                      styles.chipBtn,
+                      active && { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+                      disabled && !active && { opacity: 0.45 },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: active ? '#fff' : '#334155' }}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
           <View style={styles.segRow}>
             <TouchableOpacity
               onPress={() => setLogMode('journal')}

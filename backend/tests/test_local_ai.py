@@ -170,7 +170,7 @@ class TestLocalQwenAnalyzer(unittest.TestCase):
             tmp_path = tf.name
 
         try:
-            with patch.dict(os.environ, {"ILMU_API_KEY": "ilmu_asr_test_key"}):
+            with patch.dict(os.environ, {"ILMU_API_KEY": "ilmu_asr_test_key", "RENDER": "true"}):
                 svc = TranscriptionService()
                 self.assertEqual(svc.mode, "ilmu-asr-v4.2")
                 result = svc.transcribe("clip.m4a", file_path=tmp_path, language="ms")
@@ -188,6 +188,35 @@ class TestLocalQwenAnalyzer(unittest.TestCase):
         finally:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
+
+    def test_auto_provider_prefers_local_in_dev_and_ilmu_on_render(self):
+        import os
+        from app.detection import TranscriptionService
+
+        with patch.dict(os.environ, {"ILMU_API_KEY": "key_123"}, clear=False):
+            os.environ.pop("RENDER", None)
+            os.environ.pop("AI_DEFAULT_PROVIDER", None)
+            dev_ai = LocalQwenAnalyzer()
+            dev_stt = TranscriptionService()
+            self.assertEqual(dev_ai.provider, "ollama")
+            self.assertEqual(dev_stt.resolve_provider(), "local")
+
+            # Switching at runtime works immediately
+            dev_ai.set_preferred_mode("ilmu")
+            dev_stt.set_preferred_mode("ilmu")
+            self.assertEqual(dev_ai.provider, "ilmu")
+            self.assertEqual(dev_stt.resolve_provider(), "ilmu")
+
+            dev_ai.set_preferred_mode("heuristic")
+            self.assertEqual(dev_ai.provider, "heuristic")
+            rep = dev_ai.analyze_transcript("You are useless")
+            self.assertFalse(rep["ai_available"])
+
+        with patch.dict(os.environ, {"ILMU_API_KEY": "key_123", "RENDER": "true"}, clear=False):
+            cloud_ai = LocalQwenAnalyzer()
+            cloud_stt = TranscriptionService()
+            self.assertEqual(cloud_ai.provider, "ilmu")
+            self.assertEqual(cloud_stt.resolve_provider(), "ilmu")
 
 
 if __name__ == "__main__":
